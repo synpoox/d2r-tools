@@ -1,1 +1,1 @@
-- Fixed the log calling a map opened when the game made no portal for it; a map that gets no portal can be opened again.
+- Fixed a map item being used up when its portal did not open, and the log calling such a map opened.
