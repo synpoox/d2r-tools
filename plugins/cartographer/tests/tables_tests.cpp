@@ -824,6 +824,13 @@ TEST_CASE("gates: Hell, Harrogath, level, one map per game, a free spot") {
 	CHECK(RefusalText(Gate::AlreadyOpen, map, s).find("already been opened in this game") != std::string::npos);
 }
 
+TEST_CASE("a portal is open only when the native call succeeded and counted it (#589)") {
+	CHECK(PortalOpened(1, 0, 1));
+	CHECK_FALSE(PortalOpened(0, 0, 0));  // refused: "can't do that"
+	CHECK_FALSE(PortalOpened(1, 0, 0));  // returned 1 with no portal object: nothing was made, so the map must not count as open
+	CHECK_FALSE(PortalOpened(0, 0, 1));
+}
+
 TEST_CASE("an old Difficulty column is ignored with a note, not an error") {
 	Report report;
 	const auto maps = LoadMaps("Name\tTileset\tShape\tItem\tDifficulty\nOld\tCave\tCorridor\tt20\tNormal\nBad\tCave\tLoop\tt21\tSoon\n", Names(), report);

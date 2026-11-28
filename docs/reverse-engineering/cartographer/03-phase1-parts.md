@@ -136,6 +136,14 @@ AlreadyOpen refusal (a second open) and the NotInTown refusal (console `open` ou
 and `FindFreeSpot` were run only on their success path (a level read, a spot found); neither has been shown to refuse live.
 Only `NoSpot` has never been seen refusing.
 
+OpenRedPortal's result (d2r-tools#589, static, dump `0x6ab3782c`): after the create call `0x432ce0` returns nonzero, `0x5da901` tests the
+object it handed back; a null object jumps to `0x5da945` and returns 1 with no `SetPortalDest` and no `'MAPS'` increment, so a 1 alone does
+not prove a portal exists. Cartographer counts an open only when the result is nonzero and the counter grew (`PortalOpened`), and logs that
+line after the native call. Every other refusal (`0x5da82e` no room, `0x5da83e` room check, `0x5da865` counter, `0x5da8bd` no spot,
+`0x5da8ff` create failed) returns 0 after `ClientMessage(0x15)`. The use handler runs its consume block (`0x4f5923`..`0x4f5a1e`) after the
+void `ItemSpellUse` whatever it did, so a native failure after the check still uses the item up; only the check (which mirrors the gates
+above) keeps it. Not seen live.
+
 Free-spot search (static, read-only, `python -I plugins/cartographer/tools/dump_dis.py C:\ghidra-work\D2RLoader_6ab3782c_dump.exe
 --stamp 0x6ab3782c dis <rva>`; dump, not game): `FindFreeSpot` (`0x517f90`) takes the `0x400` as its fifth argument and
 passes it, with a 7 by 7 window (`3 * 2 + 1`), to `0x364b20` (its seventh argument, `5`, is never read), then `0x365f80`, then `0x3666c0`. That last function ANDs

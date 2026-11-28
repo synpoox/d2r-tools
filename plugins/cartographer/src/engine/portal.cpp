@@ -400,7 +400,20 @@ auto OpenMapPortal(Game* game, Unit* player, const MapDef& map, const Tables& ta
 	// The map's monster columns go into the same row and the level's region record, for the same reason. The slot level is looked up
 	// again from the slots table, so the writer checks it against the level it was given.
 	const bool shaped = LevelRowBeforeOpen(map, level, SlotLevel(tables.slots, SlotNameFor(map)), game, At<uint8_t>(game, GameDataFlagOffset));
-	const int32_t opened = nearUnit != nullptr ? OpenPortalBeside(game, player, nearUnit, level) : Call<OpenRedPortalFn>(OpenRedPortal)(game, player, OpenKey, level, 1);
+	const uint32_t key = nearUnit != nullptr ? ExtraKey : OpenKey;
+	const int32_t before = Counter(game, key);
+	const int32_t native = nearUnit != nullptr ? OpenPortalBeside(game, player, nearUnit, level) : Call<OpenRedPortalFn>(OpenRedPortal)(game, player, OpenKey, level, 1);
+	const int32_t after = Counter(game, key);
+	const int32_t opened = PortalOpened(native, before, after) ? 1 : 0;
+	// One line per open, after the native call: "opened" only once a portal exists (#589).
+	const uint64_t seed = maze ? MazeOpenSeed(level) : outdoor ? OutdoorOpenSeed(level) : 0;
+	if (opened != 0) {
+		plog::Info("map '%s' (%s, %s, %s) opened: portal to level %d, seed %llu, counter %d -> %d", map.name.c_str(), map.tileset.c_str(), map.shape.c_str(), map.size.c_str(), level,
+		           static_cast<unsigned long long>(seed), before, after);
+	} else {
+		plog::Warn("map '%s' (%s, %s, %s) not opened: the game made no portal to level %d (native result %d, counter %d -> %d, seed %llu); the plan is dropped and the map can be opened again",
+		           map.name.c_str(), map.tileset.c_str(), map.shape.c_str(), map.size.c_str(), level, native, before, after, static_cast<unsigned long long>(seed));
+	}
 	if (shapedOut != nullptr) {
 		*shapedOut = shaped && opened != 0;
 	}

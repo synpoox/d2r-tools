@@ -1,0 +1,1 @@
+- Fixed the log calling a map opened when the game made no portal for it; a map that gets no portal can be opened again.
