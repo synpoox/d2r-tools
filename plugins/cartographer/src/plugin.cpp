@@ -33,6 +33,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
@@ -316,6 +317,14 @@ auto LoadAll() -> Loaded {
 			objects.insert(objects.end(), loaded.tables->objectNames.begin(), loaded.tables->objectNames.end());
 			carto::LoadArenaSpots(spotText, loaded.tables->arenas, loaded.tables->bosses, names, objects, loaded.report, static_cast<int>(loaded.tables->objectClasses.size()));
 		}
+	}
+	// statroutes.txt fixed_layout levels (#593): each must be a preset level of the mod's own whose DS1 files are in the mod.
+	if (std::any_of(loaded.tables->routes.begin(), loaded.tables->routes.end(), [](const cartographer::statplan::Route& r) { return r.apply == cartographer::statplan::kFixedLayoutKey; })) {
+		std::string prestText;
+		ReadFile(g_excelDir + L"\\lvlprest.txt", &prestText);
+		const std::wstring tiles = g_excelDir + L"\\..\\tiles\\";
+		loaded.tables->fixedLayouts = carto::ValidateFixedLayouts(loaded.tables->routes, text, prestText, loaded.tables->slots, loaded.tables->arenas,
+		                                                          [&](const std::string& file) { return GetFileAttributesW((tiles + Widen(file.c_str())).c_str()) != INVALID_FILE_ATTRIBUTES; }, loaded.report);
 	}
 	// A maze slot is one LevelType (3 Cave, 4 Crypt, one slot each): name each maze map its slot cannot build. An Outdoor slot's origin, declared size and
 	// act are read from the same file for the outdoor build hook.

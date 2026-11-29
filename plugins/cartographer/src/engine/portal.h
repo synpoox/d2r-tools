@@ -22,6 +22,7 @@ struct Tables {
 	Settings settings;
 	std::vector<Slot> slots;
 	std::vector<ArenaDef> arenas;  // arenas.txt (optional): fixed Mesa arenas built in the mod's own levels.txt rows
+	std::vector<int> fixedLayouts;  // statroutes.txt fixed_layout levels that passed ValidateFixedLayouts (#593)
 	// Optional tables. Shapes and events are loaded and checked only.
 	cartographer::layout::ShapeTable shapes;
 	std::vector<cartographer::events::Row> events;

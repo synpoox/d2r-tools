@@ -289,13 +289,25 @@ void Tell(const std::string& text) noexcept {
 	}
 }
 
+// The fixed layout `item` selects (#593, FixedLayoutFor): 0 for the generated route, -1 with `refusal` set when it cannot open. Read in the
+// check, so a refused selection keeps the item. Stats that cannot be read select nothing, as the use then opens without them.
+auto ItemFixedLevel(Unit* item, const Tables& tables, std::string* refusal) noexcept -> int {
+	try {
+		std::string note;
+		const auto stats = cartographer::statplan::withoutMapLevel(ReadMapItemStats(item, &note), tables.statIds);
+		return FixedLayoutFor(cartographer::statplan::itemStatsToProperties(stats, tables.statIds, tables.routes).routing, tables.fixedLayouts, refusal);
+	} catch (...) {
+		return 0;
+	}
+}
+
 // The map is open: reads its properties off the item and starts applying them (stat_apply.cpp). Never lets a failure reach the game.
 void StartMapStats(const MapDef& map, const std::shared_ptr<const Tables>& tables, Game* game,
                    const std::vector<cartographer::statplan::ItemStat>& itemStats = {}, int densityBonus = 0, bool unidentified = false) noexcept {
 	try {
 		StatApplyMapOpened(map, tables, static_cast<uint32_t>(AllOpenings(game)), itemStats, densityBonus, unidentified);
 		if (tables != nullptr) {
-			MapLightingMapOpened(map, SlotLevel(tables->slots, MapSlotName(map)));
+			MapLightingMapOpened(map, MapOpenLevel(tables->slots, map));
 		}
 	} catch (...) {
 		plog::Error("drawing the map's stats failed; '%s' opens without them", map.name.c_str());
@@ -312,9 +324,11 @@ void StartMapEvents(const MapDef& map, const std::shared_ptr<const Tables>& tabl
 }
 
 // The map is open: tells the clients that have said hello which map it is (map_sync.cpp). Never lets a failure reach the game.
-void NoteMapOpenedForClients(const MapDef& map, const Tables& tables, Game* game, int level, bool maze) noexcept {
+// `map` is the table row (map sync finds its index by the pointer); `opening` is the copy that opened, which says its kind.
+void NoteMapOpenedForClients(const MapDef& map, const MapDef& opening, const Tables& tables, Game* game, int level) noexcept {
 	try {
-		const bool outdoor = MapIsOutdoor(map);
+		const bool maze = MapIsMaze(opening);
+		const bool outdoor = MapIsOutdoor(opening);
 		MapSyncMapOpened(map, tables, level, AllOpenings(game), maze, maze ? MazeOpenSeed(level) : outdoor ? OutdoorOpenSeed(level) : 0, outdoor);
 	} catch (...) {
 		plog::Error("telling the clients about '%s' failed", map.name.c_str());
@@ -404,7 +418,7 @@ auto OpenMapPortal(Game* game, Unit* player, const MapDef& map, const Tables& ta
 	const bool named = MapNamesBeforeOpen(map, tables, level, At<uint8_t>(game, GameDataFlagOffset));
 	// The map's monster columns go into the same row and the level's region record, for the same reason. The slot level is looked up
 	// again from the slots table, so the writer checks it against the level it was given.
-	const bool shaped = LevelRowBeforeOpen(map, level, SlotLevel(tables.slots, SlotNameFor(map)), game, At<uint8_t>(game, GameDataFlagOffset));
+	const bool shaped = LevelRowBeforeOpen(map, level, MapOpenLevel(tables.slots, map), game, At<uint8_t>(game, GameDataFlagOffset));
 	const uint32_t key = nearUnit != nullptr ? ExtraKey : OpenKey;
 	const int32_t before = Counter(game, key);
 	const int32_t native = nearUnit != nullptr ? OpenPortalBeside(game, player, nearUnit, level) : Call<OpenRedPortalFn>(OpenRedPortal)(game, player, OpenKey, level, 1);
@@ -545,7 +559,6 @@ auto SpellCheckHook(Game* game, Unit* player, Unit* item, Unit* target) noexcept
 		ClearPending();
 	}
 	const MapDef* map = tables != nullptr ? FindMapByItem(tables->maps, code) : nullptr;
-	const int level = tables != nullptr && map != nullptr ? SlotLevel(tables->slots, SlotNameFor(*map)) : -1;
 	const auto refuse = [&](const std::string& text) -> uint64_t {
 		Tell(text);
 		Call<ClientMessageFn>(ClientMessage)(player, CantDoThat, player);
@@ -573,7 +586,14 @@ auto SpellCheckHook(Game* game, Unit* player, Unit* item, Unit* target) noexcept
 		}
 		return g_checkOriginal(game, player, item, target);  // no map names this item: it is not a map item, so the game's own check
 	}
-	if (const std::string problem = SlotProblem(*map, *tables, level); !problem.empty()) {
+	// A fixed layout (#593): the item's routed stats may select a preset level to open instead of the slot. A refused one keeps the item.
+	MapDef opening = *map;
+	std::string layoutRefusal;
+	opening.fixedLevel = ItemFixedLevel(item, *tables, &layoutRefusal);
+	if (opening.fixedLevel < 0) {
+		return refuse(layoutRefusal);
+	}
+	if (const std::string problem = SlotProblem(opening, *tables, MapOpenLevel(tables->slots, opening)); !problem.empty()) {
 		return refuse(problem);
 	}
 	const GateState state = GateStateOf(game, player);
@@ -634,12 +654,6 @@ auto SpellUseHook(Game* game, Unit* player, Unit* item, Unit* target) noexcept -
 	if (map == nullptr || tables == nullptr) {
 		return UseConsumeKeep;  // the check refused (or did not run, or ran for another game, player or item): nothing opens, so the map stays
 	}
-	const int level = SlotLevel(tables->slots, SlotNameFor(*map));
-	if (const std::string problem = SlotProblem(*map, *tables, level); !problem.empty()) {
-		Tell(problem);  // the check passed, so a slot or the steering went away in between
-		return UseConsumeKeep;
-	}
-	plog::Debug("opening '%s' (%s) through level %d", map->name.c_str(), map->tileset.c_str(), level);
 	// The item's own stats, read now, before the game uses the item up: the map level and the map's properties (its rare or unique modifiers).
 	std::vector<cartographer::statplan::ItemStat> itemStats;
 	try {
@@ -657,6 +671,18 @@ auto SpellUseHook(Game* game, Unit* player, Unit* item, Unit* target) noexcept -
 	const cartographer::statplan::MapLevelPick pick = cartographer::statplan::mapLevelFromItem(itemStats, tables->statIds, map->level);
 	opening.level = pick.level;
 	const cartographer::statplan::MapRouting areas = cartographer::statplan::itemStatsToProperties(cartographer::statplan::withoutMapLevel(itemStats, tables->statIds), tables->statIds, tables->routes).routing;
+	std::string layoutRefusal;
+	opening.fixedLevel = FixedLayoutFor(areas, tables->fixedLayouts, &layoutRefusal);  // as the check decided (#593)
+	if (opening.fixedLevel < 0) {
+		Tell(layoutRefusal);
+		return UseConsumeKeep;
+	}
+	const int level = MapOpenLevel(tables->slots, opening);
+	if (const std::string problem = SlotProblem(opening, *tables, level); !problem.empty()) {
+		Tell(problem);  // the check passed, so a slot or the steering went away in between
+		return UseConsumeKeep;
+	}
+	plog::Debug("opening '%s' (%s) through level %d%s", map->name.c_str(), map->tileset.c_str(), level, opening.fixedLevel > 0 ? " (fixed layout)" : "");
 	// The AreaLevel area param adds to the map's area level (the level row's monster level, which the game's 0x508f80 reads), cut to 1..255.
 	const int levelBonus = areas.area("AreaLevel");
 	if (levelBonus != 0) {
@@ -701,8 +727,8 @@ auto SpellUseHook(Game* game, Unit* player, Unit* item, Unit* target) noexcept -
 			g_openedLevels[level] = opening.level;  // cartographer.open-extra.v1 reads the monster level of the source from here
 		}
 		StartMapStats(opening, tables, game, itemStats, densityBonus, unidentified);
-		StartMapEvents(opening, tables, game, player, level, IsMazeMap(*map));
-		NoteMapOpenedForClients(*map, *tables, game, level, IsMazeMap(*map));
+		StartMapEvents(opening, tables, game, player, level, IsMazeMap(opening));
+		NoteMapOpenedForClients(*map, opening, *tables, game, level);
 	}
 	return opened != 0 ? UseConsumeRemove : UseConsumeKeep;
 }
@@ -759,7 +785,7 @@ auto OpenNamedMap(Game* game, Unit* player, const std::shared_ptr<const Tables>&
 	}
 	StartMapStats(*map, tables, game);
 	StartMapEvents(*map, tables, game, player, level, IsMazeMap(*map));
-	NoteMapOpenedForClients(*map, *tables, game, level, IsMazeMap(*map));
+	NoteMapOpenedForClients(*map, *map, *tables, game, level);
 	if (mapOut != nullptr) {
 		*mapOut = *map;
 	}
@@ -1145,7 +1171,7 @@ auto OpenExtraMap(void* gamePtr, void* playerPtr, void* nearPtr, int32_t sourceL
 	const bool maze = IsMazeMap(row);
 	StartMapStats(opening, tables, game);
 	StartMapEvents(opening, tables, game, player, destination, maze);
-	NoteMapOpenedForClients(row, *tables, game, destination, maze);  // the table row, not the copy: map sync finds its index by the pointer
+	NoteMapOpenedForClients(row, opening, *tables, game, destination);
 	{
 		std::lock_guard<std::mutex> lock(g_lock);
 		g_openedLevels[destination] = monsterLevel;

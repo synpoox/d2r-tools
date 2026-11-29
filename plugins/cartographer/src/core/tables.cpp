@@ -744,8 +744,11 @@ auto LoadStatRoutes(std::string_view text, const cartographer::statplan::StatIds
 			paramIgnored();
 		} else if (*target == "behaviour") {
 			route.target = sp::RouteTarget::Behaviour;
+			int layoutLevel = 0;
 			if (route.apply.empty()) {
 				fail("the Apply cell is empty. Put the behaviour key here.");
+			} else if (route.apply == sp::kFixedLayoutKey && !ParseInt(route.param, 1, 65535, &layoutLevel)) {
+				fail("the Param cell '" + route.param + "' is not a levels.txt Id from 1 to 65535. A fixed_layout route's Param is the level it opens.");
 			} else if (!sp::behaviourHandled(route.apply)) {
 				report.Note(StatRoutesFile, r.line, "behaviour '" + route.apply + "' has no handler in this version of Cartographer, so the stat will do nothing.");
 			}
@@ -1424,7 +1427,99 @@ auto OutdoorSlotProblem(const MapDef& map, const std::vector<Slot>& slots) -> st
 }
 
 auto MapIsOutdoor(const MapDef& map) -> bool {
-	return OutdoorLevelType(map.tileset) >= 0;
+	return map.fixedLevel == 0 && OutdoorLevelType(map.tileset) >= 0;
+}
+
+auto MapOpenLevel(const std::vector<Slot>& slots, const MapDef& map) -> int {
+	return map.fixedLevel > 0 ? map.fixedLevel : SlotLevel(slots, MapSlotName(map));
+}
+
+auto FixedLayoutFor(const cartographer::statplan::MapRouting& routing, const std::vector<int>& usable, std::string* refusal) -> int {
+	int level = 0;
+	for (const cartographer::statplan::KeyedValue& k : routing.behaviours) {
+		if (k.key != cartographer::statplan::kFixedLayoutKey || k.value == 0) {
+			continue;
+		}
+		int id = 0;
+		if (!ParseInt(k.param, 1, 65535, &id) || std::find(usable.begin(), usable.end(), id) == usable.end()) {
+			*refusal = "Cartographer: this map's fixed layout (level " + k.param + ") was refused at load, so it cannot open. See cartographer-report.txt; the map was kept.";
+			return -1;
+		}
+		if (level != 0 && level != id) {
+			*refusal = "Cartographer: this map selects more than one fixed layout, so it cannot open. The map was kept.";
+			return -1;
+		}
+		level = id;
+	}
+	return level;
+}
+
+auto ValidateFixedLayouts(const std::vector<cartographer::statplan::Route>& routes, std::string_view levelsText, std::string_view lvlprestText, const std::vector<Slot>& slots,
+                          const std::vector<ArenaDef>& arenas, const std::function<bool(const std::string&)>& fileExists, Report& report) -> std::vector<int> {
+	namespace sp = cartographer::statplan;
+	std::vector<int> usable;
+	const Tsv levels = ParseTsv(levelsText), prest = ParseTsv(lvlprestText);
+	const int cId = levels.Column("Id"), cDrlg = levels.Column("DrlgType"), cLevelId = prest.Column("LevelId");
+	for (const sp::Route& route : routes) {
+		if (route.target != sp::RouteTarget::Behaviour || route.apply != sp::kFixedLayoutKey) {
+			continue;
+		}
+		int id = 0;
+		ParseInt(route.param, 1, 65535, &id);  // LoadStatRoutes refused any other Param
+		std::string why;
+		const TsvRow* row = nullptr;
+		for (const TsvRow& r : levels.rows) {
+			int v = 0;
+			if (cId >= 0 && ParseInt(levels.Cell(r, cId), 0, 65535, &v) && v == id) {
+				row = &r;
+			}
+		}
+		int drlg = -1;
+		if (row != nullptr && cDrlg >= 0) {
+			ParseInt(levels.Cell(*row, cDrlg), 0, 255, &drlg);
+		}
+		std::vector<std::string> files;
+		bool preset = false;
+		for (const TsvRow& r : prest.rows) {
+			int v = 0;
+			if (cLevelId >= 0 && ParseInt(prest.Cell(r, cLevelId), 0, 65535, &v) && v == id) {
+				preset = true;
+				for (int f = 1; f <= 6; ++f) {
+					const int c = prest.Column("File" + std::to_string(f));
+					const std::string file = c >= 0 ? std::string(prest.Cell(r, c)) : std::string();
+					if (!file.empty() && file != "0") {
+						files.push_back(file);
+					}
+				}
+			}
+		}
+		if (id <= LastOriginalLevel) {
+			why = "a level of the original game";
+		} else if (std::any_of(slots.begin(), slots.end(), [&](const Slot& s) { return s.level == id; })) {
+			why = "a Cartographer slot level";
+		} else if (std::any_of(arenas.begin(), arenas.end(), [&](const ArenaDef& a) { return a.level == id; })) {
+			why = "an arena level";
+		} else if (row == nullptr) {
+			why = cId < 0 ? "not checked: levels.txt could not be read" : "not a row of levels.txt";
+		} else if (drlg != 2) {
+			why = "DrlgType " + std::to_string(drlg) + " in levels.txt, not 2 (preset)";
+		} else if (!preset || files.empty()) {
+			why = "a level with no lvlprest.txt row (LevelId) naming a DS1 file";
+		} else {
+			for (const std::string& file : files) {
+				if (why.empty() && !fileExists(file)) {
+					why = "a preset whose file '" + file + "' is not in the mod's data/global/tiles";
+				}
+			}
+		}
+		if (!why.empty()) {
+			report.Error(StatRoutesFile, 0, "fixed_layout route of '" + route.stat + "': level " + route.param + " is " + why +
+			                                    ". The layout is not used: a map item that selects it is refused and kept.");
+		} else if (std::find(usable.begin(), usable.end(), id) == usable.end()) {
+			usable.push_back(id);
+		}
+	}
+	return usable;
 }
 
 auto MapSlotName(const MapDef& map) -> const char* {

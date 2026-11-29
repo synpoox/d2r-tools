@@ -13,6 +13,7 @@
 #include "statplan.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <array>
 #include <string_view>
@@ -97,6 +98,7 @@ struct MapDef {
 	int density = 0, champions = 0, uniques = 0;
 	std::vector<std::pair<std::string, int>> extraGroups;  // the map item's extra_groups behaviour (issue #540): monstats Id, groups; set when the map opens, not by maps.txt
 	cartographer::maplight::Look look;  // Brightness, Warmth: the map's own look (blank: the tileset's)
+	int fixedLevel = 0;  // set on an opening copy only (#593): the item's fixed_layout level, opened instead of the slot and built by the game (not maze, not outdoor)
 };
 
 // A maps.txt row that was skipped at load, kept so using its item can say so instead of doing nothing.
@@ -222,6 +224,19 @@ auto FindArenaSpot(const std::vector<ArenaDef>& arenas, int level, std::string_v
 // An old "Preset" row is dropped with a note. Each drop is described in `report`; a dropped slot stays closed.
 void ValidateSlots(std::vector<Slot>& slots, std::string_view levelsText, Report& report);
 
+// The levels a statroutes.txt fixed_layout route may open (#593). A route's Param must be the mod's own levels.txt row (above 137) with DrlgType 2,
+// not a slot or arena level, with a lvlprest.txt row (LevelId) whose every File cell exists (`fileExists`, relative to data/global/tiles). Each other
+// route is reported: its level is left out, so an item that selects it is refused and kept (FixedLayoutFor).
+auto ValidateFixedLayouts(const std::vector<cartographer::statplan::Route>& routes, std::string_view levelsText, std::string_view lvlprestText, const std::vector<Slot>& slots,
+                          const std::vector<ArenaDef>& arenas, const std::function<bool(const std::string&)>& fileExists, Report& report) -> std::vector<int>;
+
+// The level a map item's routed sums open instead of its slot (#593): 0 when no fixed_layout behaviour has a non-zero sum (the generated route);
+// -1 with `refusal` set when the selected level is not in `usable` (ValidateFixedLayouts) or the item selects more than one level.
+auto FixedLayoutFor(const cartographer::statplan::MapRouting& routing, const std::vector<int>& usable, std::string* refusal) -> int;
+
+// The level `map` opens: its fixedLevel when set, else its slot's level (-1: not installed).
+auto MapOpenLevel(const std::vector<Slot>& slots, const MapDef& map) -> int;
+
 // Fills in each slot's levelType, drlgType and act from the mod's levels.txt (columns Id, LevelType, DrlgType and Act; each is read when its column
 // exists). A slot with no row keeps -1.
 void ReadSlotLevelTypes(std::vector<Slot>& slots, std::string_view levelsText);
@@ -267,7 +282,7 @@ auto OutdoorLevelType(std::string_view tileset) -> int;
 // was not read (-1): this check never refuses on what it does not know.
 auto OutdoorSlotProblem(const MapDef& map, const std::vector<Slot>& slots) -> std::string;
 
-// True for a map built on an outdoor slot (Jungle, Snow): its tileset has an outdoor LevelType. Every other map is a maze map.
+// True for a map built on an outdoor slot (Jungle, Snow): its tileset has an outdoor LevelType. Every other map is a maze map. False for a fixed layout (fixedLevel).
 auto MapIsOutdoor(const MapDef& map) -> bool;
 
 // The slot a map opens through: its tileset's slot in the maze table ("Maze" for Cave, "MazeCrypt" for Crypt) or the outdoor table ("Outdoor" for

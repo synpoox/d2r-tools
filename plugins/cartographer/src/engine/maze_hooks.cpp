@@ -1226,7 +1226,7 @@ auto MazeArrivalPending() -> bool {
 
 auto MapIsMaze(const MapDef& map) -> bool {
 	cm::Tileset ts;
-	return cm::builtinTileset(map.tileset, ts);
+	return map.fixedLevel == 0 && cm::builtinTileset(map.tileset, ts);  // a fixed layout (#593) is built by the game, not the maze hooks
 }
 
 auto MazeTilesetProblem(const MapDef& map, const Tables& tables) -> std::string {

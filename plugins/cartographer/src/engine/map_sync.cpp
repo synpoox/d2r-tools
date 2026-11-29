@@ -10,6 +10,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -206,9 +207,11 @@ void __cdecl ApplyStep(const D2RL::PluginContext*, void* userData) noexcept {
 			return;
 		}
 		const MapDef& map = tables->maps[id.mapIndex];
-		const bool maze = MapIsMaze(map);
-		const bool outdoor = !maze && MapIsOutdoor(map);
-		const int slotLevel = SlotLevel(tables->slots, MapSlotName(map));
+		// A fixed layout (#593): the host opened one of this client's usable fixed_layout levels, which the game builds.
+		const bool fixed = std::find(tables->fixedLayouts.begin(), tables->fixedLayouts.end(), static_cast<int>(id.slotLevel)) != tables->fixedLayouts.end();
+		const bool maze = !fixed && MapIsMaze(map);
+		const bool outdoor = !fixed && !maze && MapIsOutdoor(map);
+		const int slotLevel = fixed ? static_cast<int>(id.slotLevel) : SlotLevel(tables->slots, MapSlotName(map));
 		ms::ApplyFacts facts;
 		facts.slotLevelMatches = slotLevel > 0 && slotLevel == static_cast<int>(id.slotLevel);
 		facts.clientMazeMap = maze;

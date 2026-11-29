@@ -278,6 +278,16 @@ An `extra_groups` Id the map already lists adds weight to that monster, not a ne
 
 A game check without a map item: set `CARTOGRAPHER_TEST_ROUTING` (for example `extra_groups:quillrat1=3;lifesteal_pct=50;phys_as_fire=50`) before starting the game; the values are added to the map's sums, and the log says so. Unset, it does nothing. See [52](../reverse-engineering/cartographer/52-map-combat-behaviours.md).
 
+### Fixed layout (d2r-tools#593)
+
+| Behaviour key | Param | Value | Effect |
+|---|---|---|---|
+| `fixed_layout` | a `levels.txt` Id | non-zero selects it | the map opens that preset level instead of its slot; the game builds it from its DS1 |
+
+A map item whose routed `fixed_layout` sum is non-zero opens that level. Everything the open does keys by that level: stats and routes, Density and AreaLevel, the Boss (in the room farthest from the entry), the map drop behaviours, the one-map gate, the panel and names, map sync and `open-extra.v1` sources. The maze and outdoor build hooks do not run on it. No selector, a value of 0 or no route row: the generated route, unchanged.
+
+At load the level must be the mod's own (above 137) `DrlgType` 2 `levels.txt` row, not a slot or arena level, with a `lvlprest.txt` row (`LevelId`) whose every `File` cell exists under the mod's `data/global/tiles`. Otherwise `cartographer check` reports the route and the layout is not used: an item that selects it, or more than one layout, is refused before it is used up and kept.
+
 ## bosses.txt (optional)
 
 The bosses a map's `Boss` can name. A boss is always an entry of its own here, never a vanilla one. See the README for the columns (`Name`, `Base`, `Mods`, `Minions`) and how `tools\install.ps1` writes a `superuniques.txt` row per entry, keyed `cartoboss:` plus the escaped Name.
