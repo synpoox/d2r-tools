@@ -739,7 +739,7 @@ void StatApplyMapOpened(const MapDef& map, const std::shared_ptr<const Tables>& 
 		MapPanelNoMap();  // no tables: no map text, and not the previous map's
 		return;
 	}
-	const int slot = SlotLevel(tables->slots, MapSlotName(map));
+	const int slot = MapOpenLevel(tables->slots, map);
 	const auto mapped = sp::itemStatsToProperties(itemStats, tables->statIds, tables->routes);
 	sp::MapRouting routing = mapped.routing;
 	StatApplyTestRouting(&routing);

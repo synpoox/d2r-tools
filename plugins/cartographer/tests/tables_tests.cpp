@@ -2142,3 +2142,96 @@ TEST_CASE("statroutes.txt: missing columns are an error and an empty file is a n
 	CHECK(LoadStatRoutes("", RouteTestIds(), empty).empty());
 	CHECK(empty.Errors() == 0);
 }
+
+// --- fixed_layout (d2r-tools#593) ---------------------------------------------------------------------------------
+
+TEST_CASE("statroutes.txt: a fixed_layout route's Param is a levels.txt Id") {
+	Report report;
+	const auto routes = LoadStatRoutes("Stat\tTarget\tApply\tValue\tParam\n"
+	                                   "cartographer_my_stat\tBehaviour\tfixed_layout\t\t174\n"
+	                                   "strength\tBehaviour\tfixed_layout\t\tx\n"
+	                                   "fireresist\tBehaviour\tfixed_layout\t\t\n",
+	                                   RouteTestIds(), report);
+	REQUIRE(routes.size() == 1);
+	CHECK(routes[0].apply == "fixed_layout");
+	CHECK(routes[0].param == "174");
+	CHECK(report.Errors() == 2);  // a Param that is not a number, a blank Param
+	CHECK_FALSE(SayCloseTo(report, "no handler"));
+}
+
+namespace {
+
+auto FixedRoute(const std::string& level) -> cartographer::statplan::Route {
+	cartographer::statplan::Route r;
+	r.stat = "cartographer_my_stat";
+	r.target = cartographer::statplan::RouteTarget::Behaviour;
+	r.apply = cartographer::statplan::kFixedLayoutKey;
+	r.param = level;
+	return r;
+}
+
+}  // namespace
+
+TEST_CASE("fixed_layout: only the mod's own preset level with its DS1 is usable") {
+	const char* levels = "Name\tId\tDrlgType\nCave\t100\t2\nSlot\t165\t1\nArena\t180\t3\nCistern\t174\t2\nOutdoor\t175\t3\nNoPreset\t176\t2\nNoFile\t177\t2\n";
+	const char* prest = "Name\tDef\tLevelId\tFile1\tFile2\nCistern\t1128\t174\tExpansion/Map/RuinedCistern.ds1\t0\nNoFile\t1129\t177\tExpansion/Map/Gone.ds1\t\nCave\t1\t100\tx.ds1\t\n";
+	std::vector<Slot> slots(1);
+	slots[0].name = "MazeSewer";
+	slots[0].level = 165;
+	std::vector<ArenaDef> arenas(1);
+	arenas[0].level = 180;
+	const auto exists = [](const std::string& f) { return f == "Expansion/Map/RuinedCistern.ds1" || f == "x.ds1"; };
+	std::vector<cartographer::statplan::Route> routes = {FixedRoute("174")};
+	for (const char* id : {"100", "165", "180", "175", "176", "177", "190"}) {
+		routes.push_back(FixedRoute(id));
+	}
+	routes.push_back(cartographer::statplan::builtInRoutes().front());  // not a fixed_layout route: ignored
+	Report report;
+	const std::vector<int> usable = ValidateFixedLayouts(routes, levels, prest, slots, arenas, exists, report);
+	CHECK(usable == std::vector<int>{174});
+	CHECK(report.Errors() == 7);
+	for (const char* why : {"original game", "slot level", "arena level", "not 2 (preset)", "no lvlprest.txt row", "Gone.ds1", "not a row of levels.txt"}) {
+		CHECK(SayCloseTo(report, why));
+	}
+}
+
+TEST_CASE("fixed_layout: an item opens the selected usable level, refuses an unusable one, and keeps its slot without a selector") {
+	using cartographer::statplan::KeyedValue;
+	using cartographer::statplan::MapRouting;
+	const std::vector<int> usable = {174};
+	std::string why;
+	CHECK(FixedLayoutFor(MapRouting{}, usable, &why) == 0);  // no selector: the generated route
+	MapRouting other;
+	other.behaviours = {KeyedValue{"drop_bonus", "", 50}, KeyedValue{"fixed_layout", "174", 0}};
+	CHECK(FixedLayoutFor(other, usable, &why) == 0);  // a value of 0 selects nothing
+	CHECK(why.empty());
+	MapRouting pick;
+	pick.behaviours = {KeyedValue{"fixed_layout", "174", 1}};
+	CHECK(FixedLayoutFor(pick, usable, &why) == 174);
+	MapRouting refused;
+	refused.behaviours = {KeyedValue{"fixed_layout", "177", 1}};
+	CHECK(FixedLayoutFor(refused, usable, &why) == -1);  // the check refuses on -1, so the item is kept
+	CHECK(why.find("kept") != std::string::npos);
+	MapRouting two;
+	two.behaviours = {KeyedValue{"fixed_layout", "174", 1}, KeyedValue{"fixed_layout", "178", 1}};
+	CHECK(FixedLayoutFor(two, {174, 178}, &why) == -1);
+
+	// The routed sum comes from the item stat through its statroutes.txt row.
+	const auto ids = RouteTestIds();
+	const auto routes = cartographer::statplan::mergeRoutes(cartographer::statplan::builtInRoutes(), {FixedRoute("174")});
+	const auto routed = cartographer::statplan::itemStatsToProperties({{ids.find("cartographer_my_stat"), 0, 1}}, ids, routes).routing;
+	CHECK(FixedLayoutFor(routed, usable, &why) == 174);
+
+	std::vector<Slot> slots(1);
+	slots[0].name = "MazeSewer";
+	slots[0].level = 165;
+	MapDef map;
+	map.tileset = "Jungle";
+	CHECK(MapIsOutdoor(map));
+	map.fixedLevel = 174;
+	CHECK_FALSE(MapIsOutdoor(map));  // the game builds a fixed layout, not the outdoor hooks
+	CHECK(MapOpenLevel(slots, map) == 174);
+	map.fixedLevel = 0;
+	map.tileset = "Sewer";
+	CHECK(MapOpenLevel(slots, map) == SlotLevel(slots, MapSlotName(map)));  // unchanged without a selector
+}
