@@ -12,7 +12,8 @@ offset = RVA) and d2rAI-toolkit's Ghidra project of it. Every signature below ma
 | `0x33d1e0` | pattern at entry + 14 | skill level `(unit, skill, 1, 0)` | Ghidra; native bound-demon load calls it |
 | `0x55e440` | pattern at entry + 20; slot 31 of the do table | Raise Skeleton's do function `(game, owner, skill, level)` | srvdo table `0x238ea00` slot 31. Its calls give the skill record `0x97790`, summon class `0x433800 (owner, 0, skill, level, &mode, 0, 0)`, pet type count `0x2b4420` (data tables `0x300a90` from its call at +6), and in its tail EvalCalc `0x3b5160`, the summon `0x4350e0 (game, &params 0x30)`, pet level `0x55fb50`, skeleton bonus `0x55a5d0`, the owner's `+0x12c` getter `0x34b6c0`, skills to pet `0x55ef80`, `0x55ec60`, the owner's `+0x130` getter `0x34b8b0`, pet AI `0x58d950`, RemoveUnit `0x48faa0` |
 | `0x560430` | slot 15 of the start table | Raise Skeleton's start: 0 with no corpse target | srvst table `0x238e710` |
-| `0x4350e0` | pattern at its room lookup | inside: unit room `0x34b440`, room at x/y `0x38dfb0`, SpawnMonster `0x492cf0 (game, room, x, y, monster, mode, -1 or 4, 0x42)`, unit flag `0x34e190` | Ghidra |
+| `0x4350e0` | Raise Skeleton's tail, call at +0x1a; **hooked** (18 bytes: two MOVs, five PUSHes), acting only while a pet is brought back by its own do function: sets params `+0` bit 0 and `+0x1c`/`+0x20` to the warp point | with bit 0 clear it summons at the owner's target unit, else at the owner's target point (`0x34ae80`). Callers include srvdo 16 `0x558000`, 49 `0x5710c0`, 56 `0x55c080`, 114 `0x576f70`, 115 `0x575bc0` and 119 `0x575990`, which then set the pet up themselves; Raven's do tolerates no target | Ghidra |
+| `0x4350e0` (inside) | pattern at its room lookup | inside: unit room `0x34b440`, room at x/y `0x38dfb0`, SpawnMonster `0x492cf0 (game, room, x, y, monster, mode, -1 or 4, 0x42)`, unit flag `0x34e190` | Ghidra |
 | `0x520cf0` | pattern after its roll | Bind Demon's do (srvdo 158): `0x4a4020`, `0x509590(game+0x1d0)`, `0x515640`, `0x4a5240(mon+0xc0)`, `0x34ece0(mon,0)`, `0x4371e0`, bind `0x51ef90 (game, player, mon, skill, level, owner+0x12c, 1)`, then `0x34e830(mon,1)`, `0x543870(mon,8,1)`, `0x38ebf0` | Ghidra; the native save's demon (`0x531790`) goes through `0x51e0f0` → `0x51ef90` with 0 |
 | `0x238e710`, `0x238ea00` | the LEA in the start (`0x433b33`) and do (`0x4354b3`) dispatchers | skill start / do tables; slots 15 and 31 wrapped with `PatchWriteU64`, only when slot 31 still holds `0x55e440` | byte scan |
 
@@ -21,5 +22,7 @@ pet type, node `+0` flags, `+4` unit id, `+0x18` next), `+0x100` skill list (`+0
 Skill record: `+0` id, `+0x2c` charclass (negative = blank, `0x337d80`), `+0x4c` srvst (`0x433b26`), `+0x4e` srvdo,
 `+0x110` summon, `+0x112` pet type, `+0x114` petmax calc. Data tables `+0x12d8` pet types (200 bytes each), `+0x12e0`
 their count. The record layout is checked in game on Raise Skeleton (70) before any pet is kept.
+
+Kept pets: one file per character, `<config folder>\bind-and-summon\<name>.pets` (`BAS1`, count, 16 bytes per pet), written once at the pet table free, read and deleted at the warp.
 
 D2R keeps one bound demon (`lf` save record, `0x531510`) and the Iron Golem (`kf`, `0x5331f0`) itself.

@@ -1,12 +1,13 @@
 // bind-and-summon: the engine side. Evidence for every signature: docs/reverse-engineering/bind-and-summon.md.
 //
-// Keep: a hook before D2Game's pet table free (PlayerPets.cpp), which runs when a player leaves a game while the pets
-// still exist, writes down each living summon (monster, summoning skill, level) under the character's name, in memory.
-// Bring back: a hook after the pet warp, which runs when that character enters the next game, summons them again next
-// to the player as the skill would. Both hooks run on the game server thread; nothing is written to disk.
+// Keep: a hook before D2Game's pet table free (PlayerPets.cpp), which runs once when a player leaves a game while the
+// pets still exist, writes each living summon (monster, summoning skill, level) to a file per character:
+// <config folder>\bind-and-summon\<name>.pets (written to a temporary file, then moved over the old one).
+// Bring back: a hook after the pet warp, which runs when that character enters the next game, reads and deletes that
+// file and summons each pet again with its own skill (see bas::RestoreFor). Both hooks run on the game server thread.
 //
-// No threads of our own and nothing left running at unload: the original plugin's close-time crash (0xC0000409) does
-// not apply to this rewrite.
+// No threads of our own and nothing left running at unload, so the original plugin's close-time crash (0xC0000409)
+// should not apply to this rewrite.
 #include "persist.h"
 
 #include "bas_logic.h"
@@ -19,6 +20,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <iterator>
 
 namespace {
@@ -77,6 +79,8 @@ Site g_bind {"bind demon",
 // The skill start and do tables (srvstfunc, srvdofunc), from the LEA in their dispatchers
 Site g_startTable {"skill start table", "66 83 F9 5A 77 62 48 8B C1 48 8D 0D ?? ?? ?? ?? 48 83 3C C1 00 48 8D 3C C1 74 4D 48 8B CD"};
 Site g_doTable {"skill do table", "49 63 C0 4C 8B F1 48 8D 0D ?? ?? ?? ?? 48 89 7C 24 38 48 83 3C C1 00"};
+// The summon 0x4350e0 (game, &params), from Raise Skeleton's tail. Hooked while a pet is brought back: MOV, MOV, 5 PUSHes.
+constexpr uint8_t SummonEntry[] = {0x48, 0x89, 0x5C, 0x24, 0x18, 0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57};
 
 // Unit, player data and skill record fields
 constexpr int UnitType = 0x00, UnitClass = 0x04, UnitData = 0x10, UnitSkills = 0x100, UnitMonsterGroup = 0xc0;
@@ -89,12 +93,12 @@ constexpr int TablesPetTypes = 0x12d8, TablesPetTypeCount = 0x12e0, PetTypeSize 
 constexpr uint8_t PetTypeWarp = 1;                           // pettype.txt warp: the pet follows its owner
 constexpr int PetEntrySize = 0x20, NodeFlags = 0x00, NodeId = 0x04, NodeNext = 0x18;
 constexpr uint32_t UnitPlayer = 0, UnitMonster = 1;
-constexpr int DoRaiseSkeleton = 31, DoIronGolem = 57, DoRevive = 58, DoBindDemon = 158, StartRaiseSkeleton = 15;
+constexpr int DoRaiseSkeleton = 31, StartRaiseSkeleton = 15, DoTableSize = 256;
 constexpr int RaiseSkeleton = 70, RaiseSkeletalMage = 80;
 constexpr int ModeNeutral = 1;
 
 struct SummonParams {
-	uint32_t flags;  // 1: at x/y; 0: at the owner's target
+	uint32_t flags;  // 1: at x/y; 0: at the owner's target unit, else the owner's target point
 	uint32_t pad;
 	void* owner;
 	int16_t monster;
@@ -118,7 +122,7 @@ using DataTablesFn = uint8_t* (*)(uint32_t dataFlag) noexcept;
 using EvalCalcFn = int32_t (*)(uint32_t dataFlag, void* unit, int32_t calc, int32_t skill, int32_t level) noexcept;
 using SummonFn = void* (*)(void* game, SummonParams* params) noexcept;
 using PetLevelFn = void (*)(void* game, void* owner, void* pet, int32_t zero, int32_t level) noexcept;
-using SkelBonusFn = void (*)(void* game, void* owner, void* pet, int32_t element, int32_t skill, int32_t level) noexcept;
+using SkelBonusFn = void (*)(void* game, void* owner, void* pet, int32_t corpseValue, int32_t skill, int32_t level) noexcept;
 using OwnerValueFn = int32_t (*)(void* unit) noexcept;
 using SkillToPetFn = void (*)(void* game, void* owner, void* pet, int32_t skill, int32_t level, int32_t ownerValue, int32_t zero) noexcept;
 using SkelExtraFn = void (*)(void* owner, void* pet) noexcept;
@@ -170,36 +174,106 @@ Engine g_engine {};
 
 PetFreeFn g_petFreeOriginal = nullptr;
 WarpPetsFn g_warpPetsOriginal = nullptr;
+SummonFn g_summonOriginal = nullptr;
+const uint8_t* g_doTableAt = nullptr;  // srvdofunc table: read at each bring back, so another plugin's function counts
 SkillFn g_start15 = nullptr;  // the start and do slots' functions before ours
 SkillFn g_do31 = nullptr;
 
 const D2RL::PluginContext* g_context = nullptr;
 bas::Settings g_settings;
 std::atomic<bool> g_persistOn{false}, g_corpseFreeOn{false};
+// The parts: a missing signature turns off only the part that needs it
+bool g_skeletonsOn = false, g_ownDoOn = false, g_demonsOn = false;
 std::atomic<int> g_layout{0};  // skill record layout: 0 not checked, 1 as expected, -1 not (persistence stays off)
 
-// --- The kept pets, by character name (game server thread; the status command reads counts) -------------------------
+// --- The kept pets: one file per character -------------------------------------------------------------------------
 
-constexpr int MaxPets = 64, MaxCharacters = 16;
+using bas::MaxPets;
+using bas::SavedPet;
 
-struct SavedPet {
-	int32_t monster;
-	int32_t skill;
-	int32_t level;
-	bool demon;
-};
-
-struct Saved {
-	char name[16];
-	SavedPet pets[MaxPets];
-	int count;
-	bool used;
-};
-
-SRWLOCK g_lock = SRWLOCK_INIT;
-Saved g_saved[MaxCharacters];
-std::atomic<uint32_t> g_kept{0}, g_restored{0}, g_demonsRestored{0}, g_failed{0}, g_corpseFree{0}, g_faults{0};
+wchar_t g_petDir[MAX_PATH] = L"";  // <config folder>\bind-and-summon\ ; empty: keeping is off
+SRWLOCK g_lock = SRWLOCK_INIT;     // g_last
+std::atomic<uint32_t> g_kept{0}, g_restored{0}, g_demonsRestored{0}, g_failed{0}, g_corpseFree{0}, g_faults{0}, g_fileErrors{0};
 char g_last[200] = "none";  // the last keep or bring back, for the status command
+
+void SetLast(const char* text) noexcept {
+	AcquireSRWLockExclusive(&g_lock);
+	std::snprintf(g_last, sizeof(g_last), "%s", text);
+	ReleaseSRWLockExclusive(&g_lock);
+	plog::Info("%s", text);
+}
+
+void FileError(const char* what, const char* name) noexcept {
+	if (plog::Sample(g_fileErrors)) {
+		plog::Warn("%s for %s failed (error %lu, %u so far)", what, name, GetLastError(), g_fileErrors.load());
+	}
+}
+
+// <dir><name><suffix>; false for a name that is not a plain character name
+auto PetPath(const char* name, const wchar_t* suffix, wchar_t* out) noexcept -> bool {
+	if (g_petDir[0] == L'\0' || !bas::SafeName(name)) {
+		return false;
+	}
+	wchar_t wide[16] {};
+	for (size_t i = 0; i < 15 && name[i] != '\0'; ++i) {
+		wide[i] = static_cast<wchar_t>(name[i]);
+	}
+	return std::swprintf(out, MAX_PATH, L"%ls%ls%ls", g_petDir, wide, suffix) > 0;
+}
+
+// Replaces the character's file (atomic: a temporary file moved over it); no pets deletes it.
+void WritePets(const char* name, const SavedPet* pets, int n) noexcept {
+	wchar_t path[MAX_PATH], temp[MAX_PATH];
+	if (!PetPath(name, L".pets", path) || !PetPath(name, L".pets.tmp", temp)) {
+		return;
+	}
+	if (n == 0) {
+		if (!DeleteFileW(path) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+			FileError("deleting the pets file", name);
+		}
+		return;
+	}
+	uint8_t data[bas::MaxFileSize];
+	const DWORD size = static_cast<DWORD>(bas::EncodePets(pets, n, data));
+	HANDLE file = CreateFileW(temp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		FileError("writing the pets file", name);
+		return;
+	}
+	DWORD written = 0;
+	const bool ok = WriteFile(file, data, size, &written, nullptr) && written == size && FlushFileBuffers(file);
+	CloseHandle(file);
+	if (!ok || !MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		FileError("writing the pets file", name);
+		DeleteFileW(temp);
+	}
+}
+
+// Reads and deletes the character's file: its pets, or 0 for none, a missing file or one that is not ours.
+auto TakePets(const char* name, SavedPet* out) noexcept -> int {
+	wchar_t path[MAX_PATH];
+	if (!PetPath(name, L".pets", path)) {
+		return 0;
+	}
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		if (GetLastError() != ERROR_FILE_NOT_FOUND) {
+			FileError("reading the pets file", name);
+		}
+		return 0;
+	}
+	uint8_t data[bas::MaxFileSize + 1];
+	DWORD size = 0;
+	const bool read = ReadFile(file, data, sizeof(data), &size, nullptr) != FALSE;
+	CloseHandle(file);
+	DeleteFileW(path);  // brought back once; the next leave writes it again
+	const int n = read ? bas::DecodePets(data, size, out) : -1;
+	if (n < 0) {
+		plog::Warn("pets file for %s is damaged; ignored", name);
+		return 0;
+	}
+	return n;
+}
 
 auto At8(const void* p, int offset) noexcept -> uint8_t {
 	return *(static_cast<const uint8_t*>(p) + offset);
@@ -265,8 +339,16 @@ auto OwnerSkillById(void* owner, int32_t skill) noexcept -> void* {
 	return nullptr;
 }
 
-// Every warp pet of `player` that a summon skill of theirs made, in pet type order. Iron Golem (D2R saves it) and
-// Revive (timed) are left out.
+auto RestoreOn(bas::Restore how) noexcept -> bool {
+	switch (how) {
+	case bas::Restore::Skeleton: return g_skeletonsOn;
+	case bas::Restore::OwnDo: return g_ownDoOn;
+	case bas::Restore::Demon: return g_demonsOn;
+	default: return false;
+	}
+}
+
+// Every warp pet of `player` that a summon skill of theirs made, in pet type order, that this plugin can bring back.
 auto Collect(void* game, void* player, SavedPet* out) noexcept -> int {
 	uint8_t* data = PlayerData(player);
 	const uint8_t* table = data != nullptr ? At<uint8_t*>(data, PlayerPets) : nullptr;
@@ -299,13 +381,13 @@ auto Collect(void* game, void* player, SavedPet* out) noexcept -> int {
 			if (rec == nullptr) {
 				continue;  // not from a skill of theirs: the hireling, a pet from another source
 			}
-			const int16_t doFn = At<int16_t>(rec, RecDo);
-			const bool demon = doFn == DoBindDemon;
-			if (doFn == DoIronGolem || doFn == DoRevive ||
+			const bas::Restore how = bas::RestoreFor(At<int16_t>(rec, RecDo));
+			const bool demon = how == bas::Restore::Demon;
+			if (!RestoreOn(how) ||
 			    (demon ? !bas::KeepsDemon(g_settings, playerClass) : !bas::KeepsSummon(g_settings, static_cast<int8_t>(At8(rec, RecClass))))) {
-				continue;
+				continue;  // a pet we could not bring back is left to D2R
 			}
-			out[n++] = {monster, At<int16_t>(rec, RecId), g_engine.skillLevel(player, skill, 1, 0), demon};
+			out[n++] = {monster, At<int16_t>(rec, RecId), g_engine.skillLevel(player, skill, 1, 0), demon ? 1 : 0};
 		}
 	}
 	return n;
@@ -319,47 +401,14 @@ void Keep(void* game, void* player) noexcept {
 	}
 	char name[16];
 	CopyName(PlayerData(player), name);
-	AcquireSRWLockExclusive(&g_lock);
-	Saved* slot = nullptr;
-	for (Saved& s : g_saved) {
-		if (s.used && std::strcmp(s.name, name) == 0) {
-			slot = &s;
-		}
-	}
-	for (Saved& s : g_saved) {
-		if (slot == nullptr && !s.used) {
-			slot = &s;
-		}
-	}
-	if (slot != nullptr) {
-		std::memcpy(slot->name, name, sizeof(name));
-		std::memcpy(slot->pets, pets, sizeof(SavedPet) * static_cast<size_t>(n));
-		slot->count = n;
-		slot->used = n > 0;
-	}
-	ReleaseSRWLockExclusive(&g_lock);
+	WritePets(name, pets, n);
 	if (n > 0) {
 		g_kept += static_cast<uint32_t>(n);
-		std::snprintf(g_last, sizeof(g_last), "kept %d for %s (first: monster %d, skill %d, level %d)", n, name,
-		              pets[0].monster, pets[0].skill, pets[0].level);
-		plog::Info("%s", g_last);
+		char line[200];
+		std::snprintf(line, sizeof(line), "kept %d for %s (first: monster %d, skill %d, level %d)", n, name, pets[0].monster,
+		              pets[0].skill, pets[0].level);
+		SetLast(line);
 	}
-}
-
-auto Take(void* player, SavedPet* out) noexcept -> int {
-	char name[16];
-	CopyName(PlayerData(player), name);
-	int n = 0;
-	AcquireSRWLockExclusive(&g_lock);
-	for (Saved& s : g_saved) {
-		if (s.used && std::strcmp(s.name, name) == 0) {
-			n = s.count;
-			std::memcpy(out, s.pets, sizeof(SavedPet) * static_cast<size_t>(n));
-			s.used = false;
-		}
-	}
-	ReleaseSRWLockExclusive(&g_lock);
-	return n;
 }
 
 // Summons `monster` for `owner` as `skill` does: at x/y when `atXY`, else at the owner's target. As Raise Skeleton's do
@@ -395,7 +444,7 @@ auto SummonPet(void* game, void* owner, int32_t skill, int32_t level, int32_t mo
 	const bool skeleton = At<int16_t>(rec, RecDo) == DoRaiseSkeleton;
 	g_engine.petLevel(game, owner, pet, 0, level);
 	if (skeleton) {
-		g_engine.skelBonus(game, owner, pet, 0, skill, level);
+		g_engine.skelBonus(game, owner, pet, 0, skill, level);  // corpse value: 0 without a corpse
 	}
 	g_engine.skillToPet(game, owner, pet, skill, level, g_engine.ownerValue(owner), 0);
 	if (skeleton) {
@@ -435,6 +484,42 @@ auto BindDemon(void* game, void* player, int32_t skill, int32_t level, int32_t m
 	return true;
 }
 
+// While a pet is brought back with its skill's own do function, the summon puts it at the warp point instead of the
+// owner's target (set and read on the game server thread only).
+struct Override {
+	DWORD thread;
+	void* owner;
+	int32_t x, y;
+};
+Override g_override {};
+
+auto SummonHook(void* game, SummonParams* params) noexcept -> void* {
+	if (params != nullptr && g_override.owner != nullptr && params->owner == g_override.owner &&
+	    g_override.thread == GetCurrentThreadId()) {
+		params->flags |= 1;
+		params->x = g_override.x;
+		params->y = g_override.y;
+	}
+	return g_summonOriginal(game, params);
+}
+
+// A pet summoned as a cast of `skill` would: the skill's own do function, from the table as it is now
+auto OwnDo(void* game, void* player, int32_t skill, int32_t level, int32_t x, int32_t y) noexcept -> bool {
+	const uint8_t* rec = g_engine.skillRecord(At8(game, GameDataFlag), skill);
+	const int16_t doFn = rec != nullptr ? At<int16_t>(rec, RecDo) : -1;
+	if (doFn <= 0 || doFn >= DoTableSize) {
+		return false;
+	}
+	const auto fn = reinterpret_cast<SkillFn>(At<uintptr_t>(g_doTableAt, doFn * 8));
+	if (fn == nullptr) {
+		return false;
+	}
+	g_override = {GetCurrentThreadId(), player, x, y};
+	const bool ok = fn(game, player, skill, level) != 0;
+	g_override = {};
+	return ok;
+}
+
 // The bound demons the player has now (D2R brings one back from the save on its own)
 auto PresentDemons(void* game, void* player, int32_t bindSkill, int32_t* out) noexcept -> size_t {
 	const uint8_t* table = At<uint8_t*>(PlayerData(player), PlayerPets);
@@ -459,9 +544,11 @@ void BringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 	if (PlayerData(player) == nullptr) {
 		return;
 	}
+	char name[16];
+	CopyName(PlayerData(player), name);
 	SavedPet pets[MaxPets];
-	const int n = Take(player, pets);
-	if (n == 0) {
+	const int n = TakePets(name, pets);
+	if (n == 0 || !LayoutOk(At8(game, GameDataFlag))) {
 		return;
 	}
 	int summons = 0, demons = 0, failed = 0;
@@ -474,14 +561,19 @@ void BringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 			continue;
 		}
 		void* skill = OwnerSkillById(player, pets[i].skill);
-		const int32_t level = skill != nullptr ? g_engine.skillLevel(player, skill, 1, 0) : 0;
-		if (SummonPet(game, player, pets[i].skill, level > 0 ? level : pets[i].level, pets[i].monster, true, x, y) != nullptr) {
-			++summons;
-		} else {
-			++failed;
+		const int32_t now = skill != nullptr ? g_engine.skillLevel(player, skill, 1, 0) : 0;
+		const int32_t level = now > 0 ? now : pets[i].level;
+		const uint8_t* rec = g_engine.skillRecord(At8(game, GameDataFlag), pets[i].skill);
+		const bas::Restore how = rec != nullptr ? bas::RestoreFor(At<int16_t>(rec, RecDo)) : bas::Restore::None;
+		bool ok = false;
+		if (how == bas::Restore::Skeleton && g_skeletonsOn) {
+			ok = SummonPet(game, player, pets[i].skill, level, pets[i].monster, true, x, y) != nullptr;  // keeps the mage's element
+		} else if (how == bas::Restore::OwnDo && g_ownDoOn) {
+			ok = OwnDo(game, player, pets[i].skill, level, x, y);
 		}
+		++(ok ? summons : failed);
 	}
-	if (savedCount > 0) {
+	if (savedCount > 0 && g_demonsOn) {
 		const size_t presentCount = PresentDemons(game, player, pets[savedIndex[0]].skill, present);
 		size_t spawn[MaxPets];
 		const size_t m = bas::DemonsToSpawn(g_settings, saved, savedCount, present, presentCount, spawn);
@@ -499,15 +591,14 @@ void BringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 	g_restored += static_cast<uint32_t>(summons);
 	g_demonsRestored += static_cast<uint32_t>(demons);
 	g_failed += static_cast<uint32_t>(failed);
-	char name[16];
-	CopyName(PlayerData(player), name);
-	std::snprintf(g_last, sizeof(g_last), "brought back %d summons and %d bound demons for %s (%d failed)", summons, demons, name, failed);
-	plog::Info("%s", g_last);
+	char line[200];
+	std::snprintf(line, sizeof(line), "brought back %d summons and %d bound demons for %s (%d failed)", summons, demons, name, failed);
+	SetLast(line);
 }
 
 void Fault(const char* what) noexcept {
 	if (plog::Sample(g_faults)) {
-		plog::Warn("memory fault in %s (%u so far)", what, g_faults.load());
+		plog::Warn("memory fault in %s (%u so far); this game's state may be inconsistent", what, g_faults.load());
 	}
 }
 
@@ -523,6 +614,7 @@ void GuardedBringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 	__try {
 		BringBack(game, player, x, y);
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		g_override = {};
 		Fault("bring back");
 	}
 }
@@ -575,44 +667,37 @@ auto Do31(void* game, void* unit, int32_t skill, int32_t level) noexcept -> int6
 
 // --- Install --------------------------------------------------------------------------------------------------------
 
-auto FindSites(uintptr_t exeBase, Site* const* sites, size_t count, char* report, size_t size) noexcept -> bool {
+// Finds each site; a site found 0 or 2+ times stays null and is named in `missing`, so only the parts needing it go off
+void FindSites(uintptr_t exeBase, Site* const* sites, size_t count, char* missing, size_t size) noexcept {
 	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exeBase);
 	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exeBase + static_cast<uintptr_t>(dos->e_lfanew));
-	bool all = true;
 	for (size_t k = 0; k < count; ++k) {
 		Site& site = *sites[k];
 		static bas::Pattern pattern;
-		if (!bas::ParsePattern(site.pattern, &pattern)) {
-			std::snprintf(report, size, "off: bad signature for %s", site.name);
-			return false;
-		}
-		const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+		site.at = nullptr;
 		int found = 0;
-		for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-			if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 || section->Misc.VirtualSize == 0) {
-				continue;
+		if (bas::ParsePattern(site.pattern, &pattern)) {
+			const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+			for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+				if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 || section->Misc.VirtualSize == 0) {
+					continue;
+				}
+				const auto* start = reinterpret_cast<const uint8_t*>(exeBase + section->VirtualAddress);
+				size_t at = 0;
+				const int n = bas::FindPattern(start, section->Misc.VirtualSize, pattern, &at);
+				if (n > 0 && found == 0) {
+					site.at = start + at;
+				}
+				found += n;
 			}
-			const auto* start = reinterpret_cast<const uint8_t*>(exeBase + section->VirtualAddress);
-			size_t at = 0;
-			const int n = bas::FindPattern(start, section->Misc.VirtualSize, pattern, &at);
-			if (n > 0 && found == 0) {
-				site.at = start + at;
-			}
-			found += n;
 		}
 		if (found != 1) {
 			site.at = nullptr;
-			std::snprintf(report, size, "off: signature for %s found %d times", site.name, found);
-			all = false;
+			plog::Warn("signature for %s found %d times", site.name, found);
+			const size_t used = std::strlen(missing);
+			std::snprintf(missing + used, size - used, "%s%s", used > 0 ? ", " : "", site.name);
 		}
 	}
-	return all;
-}
-
-template <typename Fn>
-auto Call(const Site& site, size_t offset, Fn* out) noexcept -> bool {
-	*out = reinterpret_cast<Fn>(const_cast<uint8_t*>(bas::CallTarget(site.at + offset)));
-	return *out != nullptr;
 }
 
 auto LeaTarget(const uint8_t* lea) noexcept -> const uint8_t* {
@@ -621,27 +706,50 @@ auto LeaTarget(const uint8_t* lea) noexcept -> const uint8_t* {
 	return lea + 7 + disp;
 }
 
-auto ResolveEngine() noexcept -> bool {
+template <typename Fn>
+auto Call(const Site& site, size_t offset, Fn* out) noexcept -> bool {
+	*out = site.at != nullptr ? reinterpret_cast<Fn>(const_cast<uint8_t*>(bas::CallTarget(site.at + offset))) : nullptr;
+	return *out != nullptr;
+}
+
+// Raise Skeleton's head: the skill record, the summon class and the data tables
+auto ResolveHead() noexcept -> bool {
 	Engine& e = g_engine;
-	e.findUnit = reinterpret_cast<FindUnitFn>(const_cast<uint8_t*>(g_findUnit.at - 15));
-	e.skillLevel = reinterpret_cast<SkillLevelFn>(const_cast<uint8_t*>(g_skillLevel.at - 14));
 	using PetTypeCountFn = void (*)() noexcept;
 	PetTypeCountFn petTypeCount = nullptr;
-	bool ok = Call(g_skelHead, 0x58, &e.skillRecord) && Call(g_skelHead, 0x85, &e.summonClass) &&
-	          Call(g_skelHead, 0xd9, &petTypeCount);
-	ok = ok && (e.dataTables = reinterpret_cast<DataTablesFn>(const_cast<uint8_t*>(
-	                bas::CallTarget(reinterpret_cast<const uint8_t*>(petTypeCount) + 6)))) != nullptr;
-	ok = ok && Call(g_skelTail, 0x0b, &e.evalCalc) && Call(g_skelTail, 0x1a, &e.summon) && Call(g_skelTail, 0x3b, &e.petLevel) &&
-	     Call(g_skelTail, 0x56, &e.skelBonus) && Call(g_skelTail, 0x5e, &e.ownerValue) && Call(g_skelTail, 0x7b, &e.skillToPet) &&
-	     Call(g_skelTail, 0x86, &e.skelExtra) && Call(g_skelTail, 0x8e, &e.ownerAiValue) && Call(g_skelTail, 0x9f, &e.petAi);
-	ok = ok && Call(g_skelRemove, 0x12, &e.removeUnit);
-	ok = ok && Call(g_summonRoom, 0x00, &e.unitRoom) && Call(g_summonRoom, 0x0e, &e.findRoom) && Call(g_summonRoom, 0x4e, &e.spawn) &&
-	     Call(g_summonRoom, 0xb5, &e.setFlag);
-	ok = ok && Call(g_bind, 0x03, &e.bindPrep0) && Call(g_bind, 0x12, &e.bindPrep1) && Call(g_bind, 0x20, &e.bindPrep2) &&
-	     Call(g_bind, 0x2f, &e.bindPrep3) && Call(g_bind, 0x39, &e.bindPrep4) && Call(g_bind, 0x41, &e.bindPrep5) &&
-	     Call(g_bind, 0x68, &e.bind) && Call(g_bind, 0x79, &e.bindPost0) && Call(g_bind, 0x8a, &e.bindPost1) &&
-	     Call(g_bind, 0x92, &e.bindPost2);
-	return ok;
+	return Call(g_skelHead, 0x58, &e.skillRecord) && Call(g_skelHead, 0x85, &e.summonClass) && Call(g_skelHead, 0xd9, &petTypeCount) &&
+	       (e.dataTables = reinterpret_cast<DataTablesFn>(const_cast<uint8_t*>(
+	            bas::CallTarget(reinterpret_cast<const uint8_t*>(petTypeCount) + 6)))) != nullptr;
+}
+
+// What keeping needs: the hooks' sites and reading the pet table and skills
+auto ResolveBase() noexcept -> bool {
+	Engine& e = g_engine;
+	if (g_petFree.at == nullptr || g_warpPets.at == nullptr || g_findUnit.at == nullptr || g_skillLevel.at == nullptr) {
+		return false;
+	}
+	e.findUnit = reinterpret_cast<FindUnitFn>(const_cast<uint8_t*>(g_findUnit.at - 15));
+	e.skillLevel = reinterpret_cast<SkillLevelFn>(const_cast<uint8_t*>(g_skillLevel.at - 14));
+	return ResolveHead();
+}
+
+// Raise Skeleton's summon and pet setup (kept and corpse-free skeletons; the summon the own-do override hooks)
+auto ResolveSkeleton() noexcept -> bool {
+	Engine& e = g_engine;
+	return ResolveHead() && Call(g_skelTail, 0x0b, &e.evalCalc) && Call(g_skelTail, 0x1a, &e.summon) && Call(g_skelTail, 0x3b, &e.petLevel) &&
+	       Call(g_skelTail, 0x56, &e.skelBonus) && Call(g_skelTail, 0x5e, &e.ownerValue) && Call(g_skelTail, 0x7b, &e.skillToPet) &&
+	       Call(g_skelTail, 0x86, &e.skelExtra) && Call(g_skelTail, 0x8e, &e.ownerAiValue) && Call(g_skelTail, 0x9f, &e.petAi);
+}
+
+// Bind Demon's steps, the spawn and RemoveUnit
+auto ResolveDemons() noexcept -> bool {
+	Engine& e = g_engine;
+	return Call(g_skelTail, 0x5e, &e.ownerValue) && Call(g_skelRemove, 0x12, &e.removeUnit) && Call(g_summonRoom, 0x00, &e.unitRoom) &&
+	       Call(g_summonRoom, 0x0e, &e.findRoom) && Call(g_summonRoom, 0x4e, &e.spawn) && Call(g_summonRoom, 0xb5, &e.setFlag) &&
+	       Call(g_bind, 0x03, &e.bindPrep0) && Call(g_bind, 0x12, &e.bindPrep1) && Call(g_bind, 0x20, &e.bindPrep2) &&
+	       Call(g_bind, 0x2f, &e.bindPrep3) && Call(g_bind, 0x39, &e.bindPrep4) && Call(g_bind, 0x41, &e.bindPrep5) &&
+	       Call(g_bind, 0x68, &e.bind) && Call(g_bind, 0x79, &e.bindPost0) && Call(g_bind, 0x8a, &e.bindPost1) &&
+	       Call(g_bind, 0x92, &e.bindPost2);
 }
 
 // Puts `function` in a skill table slot, keeping the slot's current function in `own`
@@ -653,39 +761,83 @@ auto WrapSlot(const uint8_t* table, int slot, SkillFn* own, SkillFn function) no
 	return current != 0 && g_context->PatchWriteU64(slotRva, &current, sizeof(current), reinterpret_cast<uint64_t>(function));
 }
 
-auto Hook(const Site& site, const uint8_t* entryBytes, uint32_t entrySize, void* target, void** original) noexcept -> bool {
-	const uint8_t* entry = site.at - EntrySkip;
-	return std::memcmp(entry, entryBytes, entrySize) == 0 &&
+auto HookAt(const uint8_t* entry, const uint8_t* entryBytes, uint32_t entrySize, void* target, void** original) noexcept -> bool {
+	return entry != nullptr && std::memcmp(entry, entryBytes, entrySize) == 0 &&
 	       g_context->InstallInlineHook(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(entry) - g_context->exeBase), entryBytes,
 	                                    entrySize, target, original);
+}
+
+
+// The original plugin's settings file, <config folder>\bindandsummon.toml, wins when it is there
+auto ReadOldSettings(const wchar_t* dir, char* out, size_t size) noexcept -> bool {
+	wchar_t path[MAX_PATH];
+	if (std::swprintf(path, MAX_PATH, L"%lsbindandsummon.toml", dir) <= 0) {
+		return false;
+	}
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	DWORD read = 0;
+	const bool ok = ReadFile(file, out, static_cast<DWORD>(size - 1), &read, nullptr) != FALSE;
+	CloseHandle(file);
+	out[ok ? read : 0] = '\0';
+	return ok;
 }
 
 }  // namespace
 
 auto InstallPersist(const D2RL::PluginContext* context, char* report, size_t size) noexcept -> bool {
 	g_context = context;
+	// The config folder: the pets folder and the original's settings file live there
+	wchar_t dir[MAX_PATH] = L"";
+	if (context->pluginConfigPath != nullptr && std::wcslen(context->pluginConfigPath) < MAX_PATH) {
+		wcscpy_s(dir, context->pluginConfigPath);
+		if (wchar_t* slash = std::wcsrchr(dir, L'\\'); slash != nullptr) {
+			slash[1] = L'\0';
+		} else {
+			dir[0] = L'\0';
+		}
+	}
 	static char toml[4096];
-	if (context->ReadConfig(toml, sizeof(toml) - 1)) {
+	if (dir[0] != L'\0' && ReadOldSettings(dir, toml, sizeof(toml))) {
+		g_settings = bas::ParseSettings(toml);
+		plog::Info("settings from the original plugin's bindandsummon.toml");
+	} else if (context->ReadConfig(toml, sizeof(toml) - 1)) {
 		g_settings = bas::ParseSettings(toml);
 	} else {
 		plog::Warn("config not readable; using defaults");
 	}
+	if (dir[0] != L'\0' && std::swprintf(g_petDir, MAX_PATH, L"%lsbind-and-summon\\", dir) > 0 &&
+	    !CreateDirectoryW(g_petDir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+		g_petDir[0] = L'\0';
+	}
+
 	Site* const sites[] = {&g_petFree, &g_warpPets, &g_findUnit, &g_skillLevel, &g_skelHead, &g_skelTail,
 	                       &g_skelRemove, &g_summonRoom, &g_bind, &g_startTable, &g_doTable};
-	if (!FindSites(context->exeBase, sites, std::size(sites), report, size)) {
-		return false;
+	char missing[160] = "";
+	FindSites(context->exeBase, sites, std::size(sites), missing, sizeof(missing));
+
+	const bool base = g_petDir[0] != L'\0' && ResolveBase();
+	const bool skeleton = ResolveSkeleton();
+	g_skeletonsOn = base && skeleton;
+	g_demonsOn = base && ResolveDemons();
+	if (base && skeleton && g_doTable.at != nullptr) {
+		g_doTableAt = LeaTarget(g_doTable.at + 6);
+		g_ownDoOn = HookAt(reinterpret_cast<const uint8_t*>(g_engine.summon), SummonEntry, sizeof(SummonEntry),
+		                   reinterpret_cast<void*>(&SummonHook), reinterpret_cast<void**>(&g_summonOriginal));
 	}
-	if (!ResolveEngine()) {
-		std::snprintf(report, size, "off: a call in a signed site is not where it was");
-		return false;
+	bool kept = false;
+	if (g_skeletonsOn || g_ownDoOn || g_demonsOn) {
+		kept = HookAt(g_petFree.at - EntrySkip, PetFreeEntry, sizeof(PetFreeEntry), reinterpret_cast<void*>(&PetFree),
+		              reinterpret_cast<void**>(&g_petFreeOriginal)) &&
+		       HookAt(g_warpPets.at - EntrySkip, WarpPetsEntry, sizeof(WarpPetsEntry), reinterpret_cast<void*>(&WarpPets),
+		              reinterpret_cast<void**>(&g_warpPetsOriginal));
 	}
-	const bool kept = Hook(g_petFree, PetFreeEntry, sizeof(PetFreeEntry), reinterpret_cast<void*>(&PetFree),
-	                       reinterpret_cast<void**>(&g_petFreeOriginal)) &&
-	                  Hook(g_warpPets, WarpPetsEntry, sizeof(WarpPetsEntry), reinterpret_cast<void*>(&WarpPets),
-	                       reinterpret_cast<void**>(&g_warpPetsOriginal));
 	g_persistOn = kept;
+
 	bool corpseFree = false;
-	if (g_settings.corpseFreeSkeletons) {
+	if (g_settings.corpseFreeSkeletons && skeleton && g_startTable.at != nullptr && g_doTable.at != nullptr) {
 		const uint8_t* startTable = LeaTarget(g_startTable.at + 9);
 		const uint8_t* doTable = LeaTarget(g_doTable.at + 6);
 		const uint8_t* skeletonDo = g_skelHead.at - SkelHeadAt;
@@ -696,11 +848,14 @@ auto InstallPersist(const D2RL::PluginContext* context, char* report, size_t siz
 		             WrapSlot(doTable, DoRaiseSkeleton, &g_do31, Do31);
 	}
 	g_corpseFreeOn = corpseFree;
-	std::snprintf(report, size, "keep summons %s (pet free rva 0x%llx, pet warp rva 0x%llx), corpse-free skeletons %s",
-	              kept ? "on" : "off: hook refused",
-	              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_petFree.at - EntrySkip) - context->exeBase),
-	              static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(g_warpPets.at - EntrySkip) - context->exeBase),
-	              corpseFree ? "on" : (g_settings.corpseFreeSkeletons ? "off: skill slot not D2R's or refused" : "off in settings"));
+	std::snprintf(report, size, "keep summons %s (skeletons %s, other summons %s, bound demons %s), corpse-free skeletons %s%s%s",
+	              kept ? "on" : "off", g_persistOn && g_skeletonsOn ? "on" : "off", g_persistOn && g_ownDoOn ? "on" : "off",
+	              g_persistOn && g_demonsOn ? "on" : "off",
+	              corpseFree ? "on" : (g_settings.corpseFreeSkeletons ? "off" : "off in settings"),
+	              missing[0] != '\0' ? "; signatures not found: " : "", missing);
+	if (g_petDir[0] == L'\0') {
+		plog::Warn("no pets folder next to the settings file: keeping summons is off");
+	}
 	return kept || corpseFree;
 }
 
@@ -710,15 +865,14 @@ void UninstallPersist() noexcept {
 }
 
 void PersistStatus(char* out, size_t size) noexcept {
-	int characters = 0;
+	char last[200];
 	AcquireSRWLockShared(&g_lock);
-	for (const Saved& s : g_saved) {
-		characters += s.used ? 1 : 0;
-	}
+	std::memcpy(last, g_last, sizeof(last));
 	ReleaseSRWLockShared(&g_lock);
 	std::snprintf(out, size,
-	              "keep %s, corpse-free %s, layout %d | kept %u, brought back %u summons + %u demons, failed %u, corpse-free casts %u, "
-	              "faults %u, characters waiting %d | last: %s",
-	              g_persistOn ? "on" : "off", g_corpseFreeOn ? "on" : "off", g_layout.load(), g_kept.load(), g_restored.load(),
-	              g_demonsRestored.load(), g_failed.load(), g_corpseFree.load(), g_faults.load(), characters, g_last);
+	              "keep %s (skeletons %s, other summons %s, demons %s), corpse-free %s, layout %d | kept %u, brought back %u summons + "
+	              "%u demons, failed %u, corpse-free casts %u, faults %u, file errors %u | last: %s",
+	              g_persistOn ? "on" : "off", g_skeletonsOn ? "on" : "off", g_ownDoOn ? "on" : "off", g_demonsOn ? "on" : "off",
+	              g_corpseFreeOn ? "on" : "off", g_layout.load(), g_kept.load(), g_restored.load(), g_demonsRestored.load(),
+	              g_failed.load(), g_corpseFree.load(), g_faults.load(), g_fileErrors.load(), last);
 }

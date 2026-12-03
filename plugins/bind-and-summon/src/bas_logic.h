@@ -111,6 +111,79 @@ inline auto DemonsToSpawn(const Settings& s, const int32_t* saved, size_t savedC
 	return n;
 }
 
+// --- Kept pets on disk: one file per character, "BAS1", count, then the pets -----------------------------------------
+
+constexpr int MaxPets = 64;
+
+struct SavedPet {
+	int32_t monster;
+	int32_t skill;
+	int32_t level;
+	int32_t demon;  // 1: a bound demon
+};
+static_assert(sizeof(SavedPet) == 16);
+
+constexpr uint8_t FileMagic[4] = {'B', 'A', 'S', '1'};
+constexpr size_t FileHeader = 8;  // magic, uint32 count
+constexpr size_t MaxFileSize = FileHeader + sizeof(SavedPet) * MaxPets;
+
+// Writes `n` pets into `out` (MaxFileSize bytes) and returns the size.
+inline auto EncodePets(const SavedPet* pets, int n, uint8_t* out) noexcept -> size_t {
+	const uint32_t count = n < 0 ? 0 : (n > MaxPets ? MaxPets : static_cast<uint32_t>(n));
+	std::memcpy(out, FileMagic, 4);
+	std::memcpy(out + 4, &count, 4);
+	if (count > 0) {
+		std::memcpy(out + FileHeader, pets, sizeof(SavedPet) * count);
+	}
+	return FileHeader + sizeof(SavedPet) * count;
+}
+
+// The pets in a file, or -1 when it is not one of ours (wrong magic, size or count).
+inline auto DecodePets(const uint8_t* data, size_t size, SavedPet* out) noexcept -> int {
+	uint32_t count = 0;
+	if (size < FileHeader || std::memcmp(data, FileMagic, 4) != 0) {
+		return -1;
+	}
+	std::memcpy(&count, data + 4, 4);
+	if (count > MaxPets || size != FileHeader + sizeof(SavedPet) * count) {
+		return -1;
+	}
+	if (count > 0) {
+		std::memcpy(out, data + FileHeader, sizeof(SavedPet) * count);
+	}
+	return static_cast<int>(count);
+}
+
+// A character name usable as a file name: letters, digits, '-' and '_', 2 to 15 characters.
+inline auto SafeName(const char* name) noexcept -> bool {
+	size_t n = 0;
+	for (; name[n] != '\0'; ++n) {
+		const char c = name[n];
+		if (n == 15 || !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+			return false;
+		}
+	}
+	return n >= 2;
+}
+
+// --- How a kept pet comes back, by its skill's srvdofunc ----------------------------------------------------------------
+
+enum class Restore { None, Skeleton, OwnDo, Demon };
+
+// 31 (Raise Skeleton, Skeletal Mage, Skeleton Archer) needs a corpse, so its summon is rebuilt from do 31's tail. The
+// do functions below summon at the owner when there is no target and set the pet up themselves, so they are called as
+// a cast calls them: 16 Valkyrie, 49 Shadow Warrior / Master, 56 Clay / Blood / Fire Golem and the Warlock's demons,
+// 114 Raven, 115 Plague Poppy / Vines, 119 the druid spirits, wolves and bear. 158 is Bind Demon. Any other do
+// function (Iron Golem 57 and Revive 58, which D2R handles, or a mod's own) is not brought back, so it is not kept.
+inline auto RestoreFor(int doFn) noexcept -> Restore {
+	switch (doFn) {
+	case 31: return Restore::Skeleton;
+	case 16: case 49: case 56: case 114: case 115: case 119: return Restore::OwnDo;
+	case 158: return Restore::Demon;
+	default: return Restore::None;
+	}
+}
+
 // --- Byte signatures (the same scheme as dps-counter; plugins share no code) -----------------------------------------
 
 constexpr size_t MaxPattern = 256;

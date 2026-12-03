@@ -36,6 +36,23 @@ int main() {
 	n = DemonsToSpawn(s, saved, 3, nullptr, 0, out);
 	assert(n == 1 && out[0] == 0);
 
+	// The pets file: a round trip; a bad magic, a cut file or a huge count is refused
+	const SavedPet pets[2] = {{363, 70, 20, 0}, {612, 158, 18, 1}};
+	uint8_t file[MaxFileSize];
+	SavedPet back[MaxPets];
+	const size_t size = EncodePets(pets, 2, file);
+	assert(size == FileHeader + 32 && DecodePets(file, size, back) == 2 && std::memcmp(back, pets, sizeof(pets)) == 0);
+	assert(DecodePets(file, size - 1, back) == -1 && DecodePets(file, 3, back) == -1);
+	assert(EncodePets(pets, 0, file) == FileHeader && DecodePets(file, FileHeader, back) == 0);
+	file[0] = 'X';
+	assert(DecodePets(file, FileHeader, back) == -1);
+	const uint8_t huge[] = {'B', 'A', 'S', '1', 0xFF, 0xFF, 0xFF, 0x7F};
+	assert(DecodePets(huge, sizeof(huge), back) == -1);
+	assert(SafeName("Synpoo") && SafeName("a-b_c") && !SafeName("x") && !SafeName("..\\evil") && !SafeName("a/b") &&
+	       !SafeName("abcdefghijklmnop"));
+	assert(RestoreFor(31) == Restore::Skeleton && RestoreFor(56) == Restore::OwnDo && RestoreFor(119) == Restore::OwnDo &&
+	       RestoreFor(158) == Restore::Demon && RestoreFor(57) == Restore::None && RestoreFor(58) == Restore::None);
+
 	Pattern p {};
 	assert(ParsePattern("48 8B ?? 05", &p) && p.size == 4 && p.wild[2] && p.bytes[3] == 0x05);
 	assert(!ParsePattern("?? 8B", &p) && !ParsePattern("4", &p) && !ParsePattern("", &p) && !ParsePattern("4G", &p));

@@ -5,18 +5,23 @@ them back when you enter the next one. It can also let Raise Skeleton and Raise 
 MIT licensed.
 
 An independent rewrite of the behaviour of yinyin333333's Bind And Summon plugin (D2RLoader hub). No code of the
-original is used; its settings file keeps working. See [NOTICE.md](NOTICE.md).
+original is used; its settings file `bindandsummon.toml` is still read. See [NOTICE.md](NOTICE.md).
 
 ## Features
 
-- **Summons come with you**: skeletons, golems, Valkyries, wolves, spirits, shadows and the Warlock's demons are kept
-  when you Save and Exit and summoned next to you in the next game, at your current skill level.
+- **Summons come with you**: skeletons, golems, Valkyries, wolves, spirits, ravens, vines, shadows and the Warlock's
+  demons are kept when you leave a game (also when you close it) and summoned next to you in the next game, at your
+  current skill level. Each is summoned by its own skill, as a cast does; skeletons and Skeletal Mages keep their kind.
 - **More than one bound demon**: D2R itself keeps one bound demon; the rest come back too.
 - **Any class**: bound demons are kept for other classes too (Bind Demon from an item).
 - **Skeletons without a corpse** (optional).
 
 Iron Golem is left to D2R (it already keeps it), Revive is not kept (it expires), and pets that do not follow you
-(traps, Hydras, Blade Sentinels, Dopplezons) are not kept. Kept pets live in memory: closing the game forgets them.
+(traps, Hydras, Blade Sentinels, Dopplezons) are not kept. Summons from a skill this plugin does not know (a mod's own
+summon function) are not kept either.
+
+Kept pets are written once when you leave, to `<game>\d2rloader\config\bind-and-summon\<character>.pets`, and the
+file is deleted when they come back. A damaged file is ignored.
 
 ## Requirements
 
@@ -31,7 +36,8 @@ Works in games you host (single player, or a TCP/IP game you created).
 2. Copy `bind-and-summon.dll` to `<game>\d2rloader\plugins\`.
 3. Start the game through D2RLoader.
 
-The first start writes the settings file `<game>\d2rloader\config\bind-and-summon.toml`.
+The first start writes the settings file `<game>\d2rloader\config\bind-and-summon.toml`. If the original plugin's
+`bindandsummon.toml` is in the same folder, that file is used instead.
 
 ## Configuration
 
