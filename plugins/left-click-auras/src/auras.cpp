@@ -33,7 +33,6 @@ constexpr size_t UnitGame = 0xd8;             // the server game (0x48ff00 reads
 constexpr size_t UnitSkills = 0x100;          // skill list: +0x08 left skill, +0x10 right skill (0x33ec70, 0x33db60)
 constexpr size_t SkillsLeft = 0x08, SkillsRight = 0x10;
 constexpr size_t SkillRecord = 0x00;          // a skill entry starts with its skills.txt record
-constexpr size_t RecFlags = 0x24;             // aura bit, tested against the mask byte the tick reads
 constexpr size_t RecAuraState = 0xa0;         // i16 aurastate
 constexpr size_t RecPerDelay = 0x180;         // perdelay calc
 constexpr size_t GameDataFlag = 0x106, GameFrame = 0x170;
@@ -98,6 +97,12 @@ Site g_click {"world click", "E8 ?? ?? ?? ?? 41 B8 2E 0A 00 00 48 8D 15 ?? ?? ??
 // Client 0x14a930 "is this skill bound to a controller button on this side": the controller's skill confirmation asks
 // it for side 0 (right) only, and sets the skill back to Attack when the answer is no
 Site g_bound {"controller binding", "48 83 EC 28 41 8B C0 44 0F B6 CA 41 83 F8 FF 74 1D 41 B8 FF FF FF FF 8B D0 41 0F B6 C9 E8 ?? ?? ?? ?? 83 F8 FF 74 07 B0 01 48 83 C4 28 C3 32 C0 48 83 C4 28 C3", nullptr};
+// The stock XP widget gets the current local client unit (0x14cc8c0, calls at +0x1b and +0x22).
+Site g_client {"local client lookup", "40 53 48 83 EC 50 80 B9 68 01 00 00 00 48 8B D9 0F 85 ?? ?? ?? ?? 48 89 7C 24 70 E8 ?? ?? ?? ?? 8B C8 E8 ?? ?? ?? ?? 48 8B F8 48 85 C0 0F 84 ?? ?? ?? ?? 48 89 6C 24 60", nullptr};
+// GetUnitSkill(0x33dd40): locate an owned skill by its record ID, optionally including charged skills.
+Site g_clientSkill {"client skill lookup", "48 89 5C 24 08 57 48 83 EC 20 41 0F B6 D8 8B FA E8 ?? ?? ?? ?? 48 85 C0 75 24 48 8D 4C 24 48 88 44 24 48 E8 ?? ?? ?? ?? 84 C0 74 01 CC 45 33 C0 41 8B C0 48 8B 5C 24 30 48 83 C4 20 5F C3 48 8B 00 45 33 C0 EB 3F 48 8B 08 0F BF 11 3B D7 75 31 84 DB 75 06 83 78 54 00 75 27 4D 85 C0 75 05 4C 8B C0 EB 1D 83 78 4C FF 75 05 4C 8B C0 EB 12 41 83 78 4C FF 74 0B 41 8B 48 40 39 48 40 4C 0F 4F C0 48 8B 40 08 48 85 C0 75 BC 48 8B 5C 24 30 49 8B C0 48 83 C4 20 5F C3", nullptr};
+constexpr const char* LocalSlotBytes = "8B 05 ?? ?? ?? ?? C3";
+constexpr const char* ClientUnitBytes = "48 89 5C 24 08 57 48 83 EC 20 83 F9 08 0F 83 ?? ?? ?? ?? 8B D9";
 constexpr const char* UsableBytes = "48 85 C9 74 09 48 85 D2 74 04 8B 42 10 C3";
 
 // --- State --------------------------------------------------------------------------------------------------------
@@ -111,10 +116,15 @@ SelectFn g_selectOriginal = nullptr;
 UsableFn g_usableOriginal = nullptr;
 using BoundFn = uint8_t (*)(void* bindings, uint8_t side, int32_t skill) noexcept;
 BoundFn g_boundOriginal = nullptr;
+using LocalSlotFn = uint32_t (*)() noexcept;
+using ClientUnitFn = void* (*)(uint32_t slot) noexcept;
+using ClientSkillFn = void* (*)(void* unit, int32_t skill, uint8_t includeCharges) noexcept;
+LocalSlotFn g_localSlot = nullptr;
+ClientUnitFn g_clientUnit = nullptr;
+ClientSkillFn g_clientSkillForId = nullptr;
 const uint8_t* g_clickReturn = nullptr;
 const char* g_selectWhere = "entry";
 bool g_unsafe = false;                     // a failed change stayed in, or a live hook has no call-through
-std::atomic<int32_t> g_dataFlag {-1};      // the data flag of the last server game (skill records are per data set)
 std::atomic<uint32_t> g_starts {0}, g_ticks {0}, g_casts {0}, g_stops {0}, g_walks {0}, g_pads {0}, g_faults {0};
 char g_report[400] = "not installed";
 
@@ -136,7 +146,7 @@ auto Fault(const char* where) noexcept -> void {
 // --- Server: the left aura ------------------------------------------------------------------------------------------
 
 auto IsAura(const uint8_t* rec) noexcept -> bool {
-	return rec != nullptr && (rec[RecFlags] & *g_engine.auraMask) != 0;
+	return rec != nullptr && (rec[lca::RecFlags] & *g_engine.auraMask) != 0;
 }
 
 auto SkillEntry(void* unit, size_t which) noexcept -> void* {
@@ -187,7 +197,6 @@ auto GuardedDispatch(void* game, void* unit, int32_t skill, int32_t level) noexc
 void LeftTick(void* game, void* unit, int32_t castId, int32_t ran) noexcept {
 	++g_ticks;
 	const uint32_t dataFlag = At<uint8_t>(game, GameDataFlag);
-	g_dataFlag = static_cast<int32_t>(dataFlag);
 	void* leftSkill = SkillEntry(unit, SkillsLeft);
 	void* rightSkill = SkillEntry(unit, SkillsRight);
 	const int32_t left = SkillId(leftSkill), right = SkillId(rightSkill);
@@ -241,7 +250,6 @@ void AfterSelect(void* unit, int32_t isLeft, int32_t previousLeft) noexcept {
 		return;
 	}
 	const uint32_t dataFlag = At<uint8_t>(game, GameDataFlag);
-	g_dataFlag = static_cast<int32_t>(dataFlag);
 	const int32_t left = SkillId(SkillEntry(unit, SkillsLeft));
 	const uint8_t* leftRec = left > 0 ? g_engine.record(dataFlag, left) : nullptr;
 	const bool leftIsAura = IsAura(leftRec);
@@ -343,13 +351,25 @@ auto UsableHook(void* unit, void* skill) noexcept -> int32_t {
 	return usable;
 }
 
-auto GuardedIsAuraId(int32_t skill) noexcept -> bool {
-	const int32_t dataFlag = g_dataFlag.load();
-	if (dataFlag < 0) {
-		return false;  // no game hosted here yet: the records' data set is unknown
+auto ClientRecord(int32_t skill) noexcept -> const uint8_t* {
+	void* player = g_clientUnit(g_localSlot());
+	if (player == nullptr || At<uint32_t>(player, UnitType) != 0 || At<void*>(player, UnitSkills) == nullptr) {
+		static std::atomic<uint32_t> s_missing {0};
+		if (plog::Sample(s_missing)) {
+			plog::Warn("controller aura check: no local client player with a skill list");
+		}
+		return nullptr;
 	}
+	// Resolve from the active client skill list every time, including before the confirmed skill is selected.
+	void* entry = g_clientSkillForId(player, skill, 1);
+	return entry != nullptr ? At<const uint8_t*>(entry, SkillRecord) : nullptr;
+}
+
+auto GuardedKeepControllerAura(void* bindings, uint8_t side, int32_t skill) noexcept -> bool {
 	__try {
-		return IsAura(g_engine.record(static_cast<uint32_t>(dataFlag), skill));
+		return lca::KeepControllerAura(side, skill, *g_engine.auraMask,
+		                              [=] { return g_boundOriginal(bindings, 1, skill) != 0; },
+		                              [=] { return ClientRecord(skill); });
 	} __except (EXCEPTION_EXECUTE_HANDLER) {
 		Fault("controller aura check");
 		return false;
@@ -362,7 +382,7 @@ auto BoundHook(void* bindings, uint8_t side, int32_t skill) noexcept -> uint8_t 
 	if (g_boundOriginal(bindings, side, skill) != 0) {
 		return 1;
 	}
-	if (side == 0 && skill > 0 && g_boundOriginal(bindings, 1, skill) != 0 && GuardedIsAuraId(skill)) {
+	if (GuardedKeepControllerAura(bindings, side, skill)) {
 		++g_pads;
 		return 1;
 	}
@@ -391,6 +411,13 @@ auto InImage(const void* p, size_t size, bool code) noexcept -> bool {
 		}
 	}
 	return false;
+}
+
+auto MatchesCode(const uint8_t* at, const char* bytes) noexcept -> bool {
+	lca::Pattern pattern;
+	size_t first = 0;
+	return at != nullptr && lca::ParsePattern(bytes, &pattern) && InImage(at, pattern.size, true) &&
+	       lca::FindPattern(at, pattern.size, pattern, &first) == 1;
 }
 
 // A site found 0 or 2+ times stays null and is named in `missing`
@@ -629,16 +656,29 @@ auto InstallMoveOnly(const D2RL::MutationService* m) noexcept -> bool {
 		return false;
 	}
 	const uint8_t* usable = lca::CallTarget(g_click.at + 0x50);
-	static lca::Pattern pattern;
-	size_t first = 0;
 	// The call must still reach the game's own function (another plugin may have redirected it)
-	if (usable == nullptr || !lca::ParsePattern(UsableBytes, &pattern) || !InImage(usable, pattern.size, true) ||
-	    lca::FindPattern(usable, pattern.size, pattern, &first) != 1) {
+	if (!MatchesCode(usable, UsableBytes)) {
 		plog::Warn("move-only clicks: the world click's usable check is not the game's (another plugin changed it)");
 		return false;
 	}
 	g_clickReturn = g_click.at + 0x55;
 	return HookFunction(m, usable, 5, reinterpret_cast<void*>(&UsableHook), reinterpret_cast<void**>(&g_usableOriginal), "move-only clicks");
+}
+
+auto InstallController(const D2RL::MutationService* m) noexcept -> bool {
+	if (g_bound.at == nullptr || g_client.at == nullptr || g_clientSkill.at == nullptr || g_engine.auraMask == nullptr) {
+		return false;
+	}
+	const uint8_t* slot = lca::CallTarget(g_client.at + 0x1b);
+	const uint8_t* unit = lca::CallTarget(g_client.at + 0x22);
+	if (!MatchesCode(slot, LocalSlotBytes) || !MatchesCode(unit, ClientUnitBytes)) {
+		plog::Warn("controller auras: local client lookup calls do not match the game");
+		return false;
+	}
+	g_localSlot = reinterpret_cast<LocalSlotFn>(slot);
+	g_clientUnit = reinterpret_cast<ClientUnitFn>(unit);
+	g_clientSkillForId = reinterpret_cast<ClientSkillFn>(g_clientSkill.at);
+	return HookFunction(m, g_bound.at, 15, reinterpret_cast<void*>(&BoundHook), reinterpret_cast<void**>(&g_boundOriginal), "controller auras");
 }
 
 }  // namespace
@@ -649,6 +689,11 @@ auto InstallAuras(const D2RL::PluginContext* context, const lca::Settings& setti
 	char missing[200] = "";
 	for (Site* site : {&g_tick, &g_rearm, &g_select, &g_click, &g_bound}) {
 		FindSite(context->exeBase, *site, missing, sizeof(missing));
+	}
+	if (settings.leftSlotAuras && settings.controllerAuras) {
+		for (Site* site : {&g_client, &g_clientSkill}) {
+			FindSite(context->exeBase, *site, missing, sizeof(missing));
+		}
 	}
 	// The aura mask is read from the tick site; move-only needs it too
 	if (g_tick.at != nullptr) {
@@ -666,8 +711,7 @@ auto InstallAuras(const D2RL::PluginContext* context, const lca::Settings& setti
 	g_leftOn = settings.leftSlotAuras && InstallLeft(m);
 	g_moveOn = settings.moveOnlyClicks && InstallMoveOnly(m);
 	// Keeping a left aura selected is only useful when its timer runs
-	g_padOn = g_leftOn && settings.controllerAuras && g_bound.at != nullptr &&
-	          HookFunction(m, g_bound.at, 15, reinterpret_cast<void*>(&BoundHook), reinterpret_cast<void**>(&g_boundOriginal), "controller auras");
+	g_padOn = g_leftOn && settings.controllerAuras && InstallController(m);
 	std::snprintf(report, reportSize, "left slot auras %s (select hook at %s), single emanation %s, move-only clicks %s, controller auras %s%s%s",
 	              g_leftOn ? "on" : "off", g_selectWhere, g_leftOn && settings.singleEmanation ? "on" : "off",
 	              g_moveOn ? "on" : "off", g_padOn ? "on" : "off", missing[0] != '\0' ? "; signatures not found: " : "", missing);

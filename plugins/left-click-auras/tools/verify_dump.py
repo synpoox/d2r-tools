@@ -98,6 +98,11 @@ def main() -> int:
     if click is not None:
         usable = call(click + 0x50)
         check(in_code(usable) and regex(usable_bytes).match(image, usable) is not None, f"world click's usable check at {usable:#x}")
+    if (client := found.get("client")) is not None:
+        for offset, name in ((0x1B, "LocalSlotBytes"), (0x22, "ClientUnitBytes")):
+            target = call(client + offset)
+            pattern = re.search(rf'{name} = "([^"]*)"', src).group(1)
+            check(in_code(target) and regex(pattern).match(image, target) is not None, f"client {name} target at {target:#x}")
     print("all checks passed" if failed == 0 else f"{failed} check(s) failed")
     return 1 if failed else 0
 

@@ -85,6 +85,29 @@ The client's skill confirmation (1.3.1: `0x12bb40`; 1.4.0: inside D2RCore, the D
 controller is active and the unit is the local player, a skill that is bound to a button (`0x14a970`) but not bound
 on the right side (`0x14a930(bindings, 0, skill)`) is set back to 0 (Attack). An aura with `leftskill=1` is bound on
 the left side, so every controller press of it was undone. The plugin does not touch D2RCore: it hooks the D2R.exe
-query `0x14a930` instead, so the right-side question also accepts a left binding, for auras only (the aura bit of the
-skill's record in the data set of the game hosted here; with no hosted game the answer is unchanged). A skill bound on
-no side stays unbound, and other skills and sides are asked as before.
+query `0x14a930` instead, so the right-side question also accepts a left binding for auras only. A skill bound on no
+side stays unbound, and other skills and sides are asked as before.
+
+### Client-only classification (#606)
+
+The old route got its data flag from server selection and timer calls. A fresh TCP/IP joiner never runs those calls,
+and a client that hosted previously could reuse the wrong bank. The SDK's Skills table service requires an explicit
+bank and returns `Busy` off the captured game thread. The inventory service exposes an opaque player handle and
+has no skill-list reader. The controller hook instead reads the same local client player's skill list that D2R uses
+for selection. The server still owns the aura timer and effects.
+
+Verified in memory-layout dumps of D2R 3.4.0 build 95032 with Loader 1.3.1 (stamp `0x6ab3782c`) and 1.4.0-beta
+(`0x69a774a9`). The XP widget and owned-skill signatures each match once in executable sections in both. The
+guarded calls are read-only and the implementation adds no hook to these sites.
+
+| RVA | Contract and witness | Runtime guard |
+|---|---|---|
+| `0x14cc8c0` | Stock XP widget update. Calls at `+0x1b` and `+0x22` do `slot = LocalSlot(); player = ClientUnit(slot)`, then test the unit for null. The same pair occurs in the stock controller confirmation at `0x12bbaa` on Loader 1.3.1. | Unique widget signature. Both resolved call targets must be executable game code and match their own byte guards. |
+| `0x8b2d0` | `() -> u32` local client slot. `8B 05 <rip32> C3`. | Leaf opcode guard. |
+| `0x9a480` | `(u32 slot) -> Unit* or null`. Checks slot below 8 and skips an empty slot before resolving the client unit. | Entry prefix through the bounds branch, with its displacement masked. |
+| `0x33dd40` | `(Unit*, i32 skillId, u8 includeCharges) -> Skill* or null`. Uses `0x34b6e0` for the unit's skill list, matches the signed word at `[skill->record + 0]`, and walks via `skill + 8`. Pass 1 to consider charged entries too. `0x33ec70` also selects from the unit's owned entries using the record and owner, then writes the left slot. | Unique whole-function signature with rel32 calls masked. Require a local player and a present skill list, a positive representable ID and a matching record before testing the existing aura flag at `+0x24`. |
+
+The controller query looks the record up again after a weapon swap, rejoin or data reload. It retains no unit,
+record, classification or bank from an earlier query. Missing signatures or mismatched call targets leave the
+controller part off with diagnostics. A missing client skill or a fault leaves the game's binding answer in place.
+Run the same `verify_dump.py` command above to recheck both new signatures and the client lookup call targets.

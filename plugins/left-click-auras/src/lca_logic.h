@@ -109,6 +109,23 @@ inline auto NextTickFrame(int32_t frame, int32_t perDelay) noexcept -> int32_t {
 	return at - at % delay + 1;
 }
 
+// The compiled Skills row uses a signed 16-bit ID at +0 and the aura flags at +0x24.
+constexpr size_t RecFlags = 0x24;
+
+template <typename BoundLeft, typename ClientRecord>
+inline auto KeepControllerAura(uint8_t side, int32_t skill, uint8_t mask, BoundLeft boundLeft, ClientRecord clientRecord) noexcept -> bool {
+	if (side != 0 || skill <= 0 || skill > INT16_MAX || mask == 0 || !boundLeft()) {
+		return false;
+	}
+	const uint8_t* row = clientRecord();
+	if (row == nullptr) {
+		return false;
+	}
+	int16_t id = 0;
+	std::memcpy(&id, row, sizeof(id));
+	return id == skill && (row[RecFlags] & mask) != 0;
+}
+
 // --- Byte signatures (the same scheme as bind-and-summon; plugins share no code) ------------------------------------
 
 constexpr size_t MaxPattern = 512;
