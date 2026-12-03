@@ -10,8 +10,35 @@ int main() {
 	const Settings defaults = ParseSettings(nullptr);
 	assert(defaults.enabled && defaults.leftSlotAuras && defaults.singleEmanation && defaults.moveOnlyClicks && defaults.controllerAuras);
 	const Settings s = ParseSettings("# x\r\n[leftclickauras]\r\nleft_slot_auras = false\nsingle_emanation=false\n"
-	                                 "move_only_clicks = maybe\n# enabled = false\n");
-	assert(s.enabled && !s.leftSlotAuras && !s.singleEmanation && s.moveOnlyClicks);
+	                                 "move_only_clicks = maybe\ncontroller_auras = false\n# enabled = false\n");
+	assert(s.enabled && !s.leftSlotAuras && !s.singleEmanation && s.moveOnlyClicks && !s.controllerAuras);
+
+	// Only a left-bound aura can widen a right-side query, with no server game.
+	const auto bound = [] { return true; };
+	const auto unbound = [] { return false; };
+	constexpr uint8_t AuraMask = 0x08;
+	constexpr int16_t Might = 98;
+	uint8_t clientRow[RecFlags + 1] {};
+	uint8_t replacementRow[RecFlags + 1] {};
+	std::memcpy(clientRow, &Might, sizeof(Might));
+	std::memcpy(replacementRow, &Might, sizeof(Might));
+	clientRow[RecFlags] = AuraMask;
+	const uint8_t* activeRow = clientRow;
+	const auto lookup = [&] { return activeRow; };
+	assert(KeepControllerAura(0, Might, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(1, Might, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(0, Might, AuraMask, unbound, lookup));
+	assert(!KeepControllerAura(0, Might + 1, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(0, 0, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(0, -1, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(0, INT16_MAX + 1, AuraMask, bound, lookup));
+	assert(!KeepControllerAura(0, Might, 0, bound, lookup));
+	activeRow = nullptr;  // leaving the game or losing the skill on weapon swap
+	assert(!KeepControllerAura(0, Might, AuraMask, bound, lookup));
+	activeRow = replacementRow;  // same ID in the new context, now a non-aura
+	assert(!KeepControllerAura(0, Might, AuraMask, bound, lookup));
+	replacementRow[RecFlags] = AuraMask;
+	assert(KeepControllerAura(0, Might, AuraMask, bound, lookup));
 
 	// Might (98, state 33) on the left, Fanaticism (122, state 49) on the right
 	TickInput in {98, true, false, 0, 122, true, -1, 33, 49, true};

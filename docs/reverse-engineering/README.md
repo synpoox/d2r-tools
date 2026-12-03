@@ -12,6 +12,8 @@ A feature document that grows by one section per RE or game-check PR is split in
 
 ## Feature documents
 
+- [Left Click Auras](left-click-auras.md): aura timer, skill selection, move-only clicks and controller confirmation.
+
 - [Known RVAs reference](known-rvas-reference.md): an outside build 92777 address list, for names and notes only; not for fixed RVAs in code.
 - [Quick NPC](quick-npc.md): NPC left-click path, modifier keys, the NPC menu table, menu option handlers
   (Trade, Identify, Resurrect, Travel), the `0x101910` and `0x1141d0` hooks.

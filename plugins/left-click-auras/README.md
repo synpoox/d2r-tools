@@ -14,7 +14,7 @@ See [NOTICE.md](NOTICE.md).
 - **One emanation**: the same aura on both skills performs once (optional).
 - **Move-only clicks**: a left click on a monster with an aura on the left skill walks to it (D2R does nothing).
 - **Controller auras**: a controller button bound to a left skill aura starts it. Without this D2R sets the skill back
-  to Attack right after the press.
+  to Attack right after the press. The plugin checks the skill on your own client, including when you join a TCP/IP game.
 
 The game lets you put an aura on the left skill only when its Skills.txt row has `leftskill=1`. This plugin does not
 change game data: a mod sets that column for the auras it wants on the left.
@@ -24,7 +24,7 @@ change game data: a mod sets that column for the auras it wants on the left.
 - Diablo II: Resurrected 3.4 (Battle.net or Steam). Other versions are attempted.
 - D2RLoader (tested on 1.4.0-beta)
 
-Works in games you host (single player, or a TCP/IP game you created).
+For TCP/IP, use the same mod and plugin versions on the host and every client. The host runs the aura effect.
 
 ## Installation
 
@@ -61,8 +61,6 @@ whose signature is not found, or whose code another plugin already changed, stay
 ## Not included
 
 - The original's `level_up_in_place` and `takeover_in_place` options.
-- Controller auras when you join a game hosted elsewhere: the plugin knows which skills are auras from the game
-  hosted on this PC, so a joining player's controller press of a left aura is still set back to Attack.
 - Auras toggled off by another plugin: with one emanation on, a left aura that matches the right aura does not
   perform even if another plugin (such as better-auras) has switched the right one off.
 
