@@ -1,0 +1,1 @@
+- An aura on the left skill runs beside the right skill's aura; a left click on a monster with it walks there.
