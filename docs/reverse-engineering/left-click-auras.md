@@ -67,7 +67,8 @@ loaded too, move-only clicks turned off with a warning and the left aura still r
 
 Controller (virtual XInput pad through the test harness): Vigor bound to X on the left. Without the controller part,
 pressing X started Vigor and the confirmation set the skill back to Attack a tick later. With it, the aura kept
-running (22 ticks, no stop, one widened answer counted); A walked to the click without changing the left skill.
+running (22 ticks, no stop, one widened answer counted); A walked to the click without changing the left skill. With
+the aura-only check: Prayer chosen with the mouse, then X on the pad switched to Vigor (Prayer stopped, Vigor ran).
 
 The 1.4.0 dump `dump140_17496.exe` was taken with the original plugin loaded: its world click calls outside the
 image, so `verify_dump.py` reports that one check as failed there, as the plugin does in game.
@@ -84,5 +85,6 @@ The client's skill confirmation (1.3.1: `0x12bb40`; 1.4.0: inside D2RCore, the D
 controller is active and the unit is the local player, a skill that is bound to a button (`0x14a970`) but not bound
 on the right side (`0x14a930(bindings, 0, skill)`) is set back to 0 (Attack). An aura with `leftskill=1` is bound on
 the left side, so every controller press of it was undone. The plugin does not touch D2RCore: it hooks the D2R.exe
-query `0x14a930` instead, so the right-side question also accepts a left binding. A skill bound on no side stays
-unbound, and other sides are asked as before.
+query `0x14a930` instead, so the right-side question also accepts a left binding, for auras only (the aura bit of the
+skill's record in the data set of the game hosted here; with no hosted game the answer is unchanged). A skill bound on
+no side stays unbound, and other skills and sides are asked as before.
