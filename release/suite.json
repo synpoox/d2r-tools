@@ -62,6 +62,21 @@
         "Only tested at 1920x1080; other resolutions, the controller HUD and Steam were not checked."
       ]
     },
+    "left-click-auras": {
+      "version": "0.1.0",
+      "validation": [
+        "Clean x64 Release build with MSVC on GitHub Actions; the host tests of its logic (settings file, tick plan, timer grid, signatures) pass.",
+        "Every signature matched once on the D2R 3.4.0 (build name 95032) image under D2RLoader 1.3.1 (stamp 0x6ab3782c, dump) and 1.4.0 (stamp 0x69a774a9, dump and in game); tools/verify_dump.py re-checks them.",
+        "Tested in game on D2R 3.4.0 with D2RLoader 1.4.0 and the PD2 Resurrected mod, Hell, level 99 Paladin: every part installed with no refused patch. Prayer on the left drained mana each tick, Holy Fire on the left burned monsters with Might on the right, the same aura on both cast once, a left click on a monster walked to it, weapon swap and re-entering the game stopped and restarted the aura, and a virtual controller pad started and switched left auras. With better-auras or the original plugin loaded too, the plugin installed and turned off only the part another plugin had changed.",
+        "Reviewed independently in two passes; every finding was fixed or filed."
+      ],
+      "limits": [
+        "Hooks native game code found by byte signature; a part whose signature is not found, or whose code another plugin changed, turns itself off. Tested on D2R 3.4.0 with D2RLoader 1.4.0 only; D2RLoader 1.3.1 and the vanilla game were not tested in game.",
+        "A mod must set leftskill=1 for the auras it wants on the left; the plugin changes no game data.",
+        "TCP/IP with several players was not tested. A player who joins a game hosted elsewhere does not get the controller fix.",
+        "The original's level_up_in_place and takeover_in_place options are not included."
+      ]
+    },
     "multispec": {
       "version": "1.0.1",
       "validation": [
