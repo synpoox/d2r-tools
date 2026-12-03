@@ -70,7 +70,11 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 	}
 	char report[400];
 	if (settings.enabled) {
-		InstallAuras(context, settings, report, sizeof(report));
+		if (!InstallAuras(context, settings, report, sizeof(report))) {
+			plog::Error("%s; a change could not be undone, so the plugin does not load (the loader takes its changes back)", report);
+			crash_guard::Remove();
+			return false;
+		}
 	} else {
 		std::snprintf(report, sizeof(report), "off: enabled = false");
 	}

@@ -61,6 +61,8 @@ whose signature is not found, or whose code another plugin already changed, stay
 ## Not included
 
 - The original's `level_up_in_place` and `takeover_in_place` options.
+- Controller auras when you join a game hosted elsewhere: the plugin knows which skills are auras from the game
+  hosted on this PC, so a joining player's controller press of a left aura is still set back to Attack.
 - Auras toggled off by another plugin: with one emanation on, a left aura that matches the right aura does not
   perform even if another plugin (such as better-auras) has switched the right one off.
 

@@ -92,7 +92,9 @@ def main() -> int:
         for off in REARM_CALLS:
             check(in_code(call(rearm + off)), f"reschedule +{off:#x} calls code ({call(rearm + off):#x})")
     if select is not None:
-        check(image[select + 10:select + 10 + len(SELECT_BODY)] == SELECT_BODY, "skill select body (fallback hook bytes)")
+        # Optional: the fallback when the entry is refused; another plugin (better-auras) may own the body
+        body = image[select + 10:select + 10 + len(SELECT_BODY)] == SELECT_BODY
+        print(f"info skill select body fallback {'available' if body else 'taken by another hook (the entry hook does not need it)'}")
     if click is not None:
         usable = call(click + 0x50)
         check(in_code(usable) and regex(usable_bytes).match(image, usable) is not None, f"world click's usable check at {usable:#x}")

@@ -113,6 +113,8 @@ using BoundFn = uint8_t (*)(void* bindings, uint8_t side, int32_t skill) noexcep
 BoundFn g_boundOriginal = nullptr;
 const uint8_t* g_clickReturn = nullptr;
 const char* g_selectWhere = "entry";
+bool g_unsafe = false;                     // a failed change stayed in, or a live hook has no call-through
+std::atomic<int32_t> g_dataFlag {-1};      // the data flag of the last server game (skill records are per data set)
 std::atomic<uint32_t> g_starts {0}, g_ticks {0}, g_casts {0}, g_stops {0}, g_walks {0}, g_pads {0}, g_faults {0};
 char g_report[400] = "not installed";
 
@@ -185,6 +187,7 @@ auto GuardedDispatch(void* game, void* unit, int32_t skill, int32_t level) noexc
 void LeftTick(void* game, void* unit, int32_t castId, int32_t ran) noexcept {
 	++g_ticks;
 	const uint32_t dataFlag = At<uint8_t>(game, GameDataFlag);
+	g_dataFlag = static_cast<int32_t>(dataFlag);
 	void* leftSkill = SkillEntry(unit, SkillsLeft);
 	void* rightSkill = SkillEntry(unit, SkillsRight);
 	const int32_t left = SkillId(leftSkill), right = SkillId(rightSkill);
@@ -238,6 +241,7 @@ void AfterSelect(void* unit, int32_t isLeft, int32_t previousLeft) noexcept {
 		return;
 	}
 	const uint32_t dataFlag = At<uint8_t>(game, GameDataFlag);
+	g_dataFlag = static_cast<int32_t>(dataFlag);
 	const int32_t left = SkillId(SkillEntry(unit, SkillsLeft));
 	const uint8_t* leftRec = left > 0 ? g_engine.record(dataFlag, left) : nullptr;
 	const bool leftIsAura = IsAura(leftRec);
@@ -339,13 +343,26 @@ auto UsableHook(void* unit, void* skill) noexcept -> int32_t {
 	return usable;
 }
 
-// A skill bound on the left side counts as bound when the right side is asked: the confirmation then keeps it, and
-// the button's own side (left) selects it. Only side 0 is widened; a skill bound on neither side stays unbound.
+auto GuardedIsAuraId(int32_t skill) noexcept -> bool {
+	const int32_t dataFlag = g_dataFlag.load();
+	if (dataFlag < 0) {
+		return false;  // no game hosted here yet: the records' data set is unknown
+	}
+	__try {
+		return IsAura(g_engine.record(static_cast<uint32_t>(dataFlag), skill));
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		Fault("controller aura check");
+		return false;
+	}
+}
+
+// An aura bound on the left side counts as bound when the right side is asked: the confirmation then keeps it, and
+// the button's own side (left) selects it. Only side 0 and only auras are widened; other skills answer as before.
 auto BoundHook(void* bindings, uint8_t side, int32_t skill) noexcept -> uint8_t {
 	if (g_boundOriginal(bindings, side, skill) != 0) {
 		return 1;
 	}
-	if (side == 0 && skill > 0 && g_boundOriginal(bindings, 1, skill) != 0) {
+	if (side == 0 && skill > 0 && g_boundOriginal(bindings, 1, skill) != 0 && GuardedIsAuraId(skill)) {
 		++g_pads;
 		return 1;
 	}
@@ -368,7 +385,8 @@ auto InImage(const void* p, size_t size, bool code) noexcept -> bool {
 	const unsigned count = Sections(g_context->exeBase, &section);
 	for (unsigned i = 0; i < count; ++i, ++section) {
 		const uintptr_t start = g_context->exeBase + section->VirtualAddress;
-		if ((!code || (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) && at >= start && at + size <= start + section->Misc.VirtualSize) {
+		const uintptr_t end = start + section->Misc.VirtualSize;
+		if ((!code || (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) && at >= start && at < end && size <= end - at) {
 			return true;
 		}
 	}
@@ -463,8 +481,9 @@ auto Commit(const D2RL::MutationService* m, D2RL::Mutations::TransactionHandle t
 	if (r == D2RL::Mutations::Result::Success && result.result == D2RL::Mutations::Result::Success) {
 		return true;
 	}
-	m->cancelTransaction(g_context, tx);
-	*restored = (static_cast<uint32_t>(result.flags) & static_cast<uint32_t>(D2RL::Mutations::CommitFlags::OriginalStateRestored)) != 0;
+	const bool cancelled = m->cancelTransaction(g_context, tx) == D2RL::Mutations::Result::Success;
+	*restored = cancelled || (static_cast<uint32_t>(result.flags) & static_cast<uint32_t>(D2RL::Mutations::CommitFlags::OriginalStateRestored)) != 0;
+	g_unsafe = g_unsafe || !*restored;
 	plog::Warn("%s: commit refused (result %u, reason %u)%s", what, static_cast<unsigned>(result.result),
 	           static_cast<unsigned>(result.failureReason), *restored ? "" : "; the loader could not restore every part");
 	return false;
@@ -552,6 +571,7 @@ auto TryLeft(const D2RL::MutationService* m, const uint8_t* const slots[2], cons
 	// shortcut: a committed hook without its call-through cannot be undone before unload; the SDK promises it exists
 	if (m->getInlineHookOriginal(g_context, tx, op, &original) != D2RL::Mutations::Result::Success || original == nullptr) {
 		plog::Error("%s: committed, but the loader gave no call-through", what);
+		g_unsafe = true;
 		return false;
 	}
 	g_selectOriginal = reinterpret_cast<SelectFn>(original);
@@ -592,7 +612,12 @@ auto HookFunction(const D2RL::MutationService* m, const uint8_t* at, size_t expe
 	}
 	bool restored = true;
 	void* call = nullptr;
-	if (!Commit(m, tx, what, &restored) || m->getInlineHookOriginal(g_context, tx, op, &call) != D2RL::Mutations::Result::Success || call == nullptr) {
+	if (!Commit(m, tx, what, &restored)) {
+		return false;
+	}
+	if (m->getInlineHookOriginal(g_context, tx, op, &call) != D2RL::Mutations::Result::Success || call == nullptr) {
+		plog::Error("%s: committed, but the loader gave no call-through", what);
+		g_unsafe = true;
 		return false;
 	}
 	*original = call;
@@ -618,7 +643,7 @@ auto InstallMoveOnly(const D2RL::MutationService* m) noexcept -> bool {
 
 }  // namespace
 
-void InstallAuras(const D2RL::PluginContext* context, const lca::Settings& settings, char* report, size_t reportSize) noexcept {
+auto InstallAuras(const D2RL::PluginContext* context, const lca::Settings& settings, char* report, size_t reportSize) noexcept -> bool {
 	g_context = context;
 	g_settings = settings;
 	char missing[200] = "";
@@ -636,16 +661,18 @@ void InstallAuras(const D2RL::PluginContext* context, const lca::Settings& setti
 	if (m == nullptr) {
 		std::snprintf(report, reportSize, "off: no MutationService in this D2RLoader");
 		std::snprintf(g_report, sizeof(g_report), "%s", report);
-		return;
+		return true;
 	}
 	g_leftOn = settings.leftSlotAuras && InstallLeft(m);
 	g_moveOn = settings.moveOnlyClicks && InstallMoveOnly(m);
-	g_padOn = settings.controllerAuras && g_bound.at != nullptr &&
+	// Keeping a left aura selected is only useful when its timer runs
+	g_padOn = g_leftOn && settings.controllerAuras && g_bound.at != nullptr &&
 	          HookFunction(m, g_bound.at, 15, reinterpret_cast<void*>(&BoundHook), reinterpret_cast<void**>(&g_boundOriginal), "controller auras");
 	std::snprintf(report, reportSize, "left slot auras %s (select hook at %s), single emanation %s, move-only clicks %s, controller auras %s%s%s",
 	              g_leftOn ? "on" : "off", g_selectWhere, g_leftOn && settings.singleEmanation ? "on" : "off",
 	              g_moveOn ? "on" : "off", g_padOn ? "on" : "off", missing[0] != '\0' ? "; signatures not found: " : "", missing);
 	std::snprintf(g_report, sizeof(g_report), "%s", report);
+	return !g_unsafe;
 }
 
 void AurasStatus(char* out, size_t size) noexcept {
