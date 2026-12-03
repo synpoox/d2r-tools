@@ -1,1 +1,0 @@
-- Keeps summons and bound demons between games, and lets skeletons rise without a corpse.

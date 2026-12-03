@@ -17,6 +17,21 @@
         "Position, size and colour are read at load: restart the game after changing them."
       ]
     },
+    "bind-and-summon": {
+      "version": "1.0.0",
+      "validation": [
+        "Clean x64 Release build with MSVC on GitHub Actions; the host tests of its logic (settings file, pets file, signatures) pass.",
+        "Every signature matched once on the D2R 3.4.0 (build name 95032) image under D2RLoader 1.3.1 (stamp 0x6ab3782c, dump) and 1.4.0 (stamp 0x69a774a9, in game).",
+        "Tested in game on D2R 3.4.0 with D2RLoader 1.4.0 and the PD2 Resurrected mod, Hell, level 99 characters: a Necromancer's skeleton and 5 Skeletal Mages (gear and element byte-identical), a Druid's 9 Ravens, Spirit Wolf, Oak Sage and Grizzly, an Amazon's Valkyrie, and a Warlock's demon and bound demon were kept on leaving and came back on entering the next game, also after closing and restarting the game. Several launch/play/close sessions ended cleanly with no crash report.",
+        "The last fix (the entry hook made optional, Raven count skipping freed nodes) was checked by review and build only."
+      ],
+      "limits": [
+        "Hooks native game code found by byte signature; a part whose signature is not found turns itself off. Tested on D2R 3.4.0 with D2RLoader 1.4.0 only; D2RLoader 1.3.1 and the vanilla game were not tested in game.",
+        "Works only in games you host. TCP/IP with several players, golems other than Iron Golem, Revive, Hydras and Blade Sentinels were not tested (the last ones are not kept by design).",
+        "Summons came from a test aid that ran each skill's own function, not from casting with the mouse. More than one bound demon at once was not reached in game (the native skill keeps one), so the multiple-demon path is tested only in host tests.",
+        "Corpse-free skeletons were not tested in game in this release."
+      ]
+    },
     "cartographer": {
       "version": "0.1.3",
       "validation": [
