@@ -626,13 +626,14 @@ auto PresentDemons(void* game, void* player, int32_t bindSkill, int32_t* out) no
 }
 
 // How many pets of `petType` the player has now
-auto PetsOfType(void* player, int petType) noexcept -> int {
+auto PetsOfType(void* player, uint32_t dataFlag, int petType) noexcept -> int {
 	const uint8_t* table = At<uint8_t*>(PlayerData(player), PlayerPets);
 	const uint8_t* entries = table != nullptr ? At<uint8_t*>(table, 0) : nullptr;
+	const int64_t typeCount = At<int64_t>(g_engine.dataTables(dataFlag), TablesPetTypeCount);
 	int n = 0;
-	for (const uint8_t* node = entries != nullptr && petType > 0 ? At<uint8_t*>(entries + static_cast<size_t>(petType) * PetEntrySize, 0) : nullptr;
+	for (const uint8_t* node = entries != nullptr && petType > 0 && petType < typeCount ? At<uint8_t*>(entries + static_cast<size_t>(petType) * PetEntrySize, 0) : nullptr;
 	     node != nullptr && n < 1000; node = At<uint8_t*>(node, NodeNext)) {
-		++n;
+		n += (At8(node, NodeFlags) & 1) == 0 ? 1 : 0;  // as Collect: a flagged node is not a live pet
 	}
 	return n;
 }
@@ -676,7 +677,7 @@ void BringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 			for (int k = 0; k < n; ++k) {
 				kept += !pets[k].demon && pets[k].skill == pets[i].skill ? 1 : 0;
 			}
-			ok = PetsOfType(player, static_cast<int8_t>(At8(rec, RecPetType))) >= kept || OwnDo(game, player, pets[i].skill, level, x, y);
+			ok = PetsOfType(player, At8(game, GameDataFlag), static_cast<int8_t>(At8(rec, RecPetType))) >= kept || OwnDo(game, player, pets[i].skill, level, x, y);
 		}
 		++(ok ? summons : failed);
 	}
@@ -993,9 +994,13 @@ auto InstallPersist(const D2RL::PluginContext* context, char* report, size_t siz
 		kept = HookAt(g_petFree.at - EntrySkip, PetFreeEntry, sizeof(PetFreeEntry), reinterpret_cast<void*>(&PetFree),
 		              reinterpret_cast<void**>(&g_petFreeOriginal)) &&
 		       HookAt(g_warpPets.at - EntrySkip, WarpPetsEntry, sizeof(WarpPetsEntry), reinterpret_cast<void*>(&WarpPets),
-		              reinterpret_cast<void**>(&g_warpPetsOriginal)) &&
-		       HookAt(g_demonLoad.at, DemonLoadEntry, sizeof(DemonLoadEntry), reinterpret_cast<void*>(&DemonLoad),
-		              reinterpret_cast<void**>(&g_demonLoadOriginal));
+		              reinterpret_cast<void**>(&g_warpPetsOriginal));
+	}
+	// Optional: without it pets still come back at the next act change
+	if (kept && g_gameThread != nullptr &&
+	    (g_demonLoad.at == nullptr || !HookAt(g_demonLoad.at, DemonLoadEntry, sizeof(DemonLoadEntry), reinterpret_cast<void*>(&DemonLoad),
+	                                          reinterpret_cast<void**>(&g_demonLoadOriginal)))) {
+		plog::Warn("save demon record not hooked: pets come back at the next act change instead of on entering a game");
 	}
 	g_persistOn = kept;
 
