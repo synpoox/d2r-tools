@@ -2,7 +2,8 @@
 //
 // Keep: a hook before D2Game's pet table free (PlayerPets.cpp), which runs once when a player leaves a game while the
 // pets still exist, writes each living summon (monster, summoning skill, level) to a file per character:
-// <config folder>\bind-and-summon\<name>.pets (written to a temporary file, then moved over the old one).
+// <name>.pets next to <name>.d2s in the save folder, else <config folder>\bind-and-summon\<name>.pets (see PetPath),
+// written to a temporary file, then moved over the old one.
 // Bring back: a hook after the pet warp, which runs when that character enters the next game, reads and deletes that
 // file and summons each pet again with its own skill (see bas::RestoreFor). Both hooks run on the game server thread.
 //
@@ -15,6 +16,9 @@
 
 #define NOMINMAX
 #include <windows.h>
+// shlobj.h needs windows.h first
+#include <knownfolders.h>
+#include <shlobj.h>
 
 #include <atomic>
 #include <cstdint>
@@ -209,7 +213,58 @@ void FileError(const char* what, const char* name) noexcept {
 	}
 }
 
-// <dir><name><suffix>; false for a name that is not a plain character name
+wchar_t g_saveDir[MAX_PATH] = L"";  // the mod's save folder: Saved Games\Diablo II Resurrected[\mods\<savepath>]
+
+auto ReadSmall(const wchar_t* path, char* out, size_t size) noexcept -> bool {
+	HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (file == INVALID_HANDLE_VALUE) {
+		return false;
+	}
+	DWORD read = 0;
+	const bool ok = ReadFile(file, out, static_cast<DWORD>(size - 1), &read, nullptr) != FALSE;
+	CloseHandle(file);
+	out[ok ? read : 0] = '\0';
+	return ok;
+}
+
+// The save folder from the active mod's modinfo.json savepath, as multispec finds it
+void FindSaveDir(const D2RL::PluginContext* context) noexcept {
+	char savepath[MAX_PATH] = "";
+	if (context->activeMod != nullptr && context->activeMod[0] != '\0' && context->modDirectory != nullptr) {
+		wchar_t mod[128] = L"";
+		MultiByteToWideChar(CP_UTF8, 0, context->activeMod, -1, mod, 128);
+		wchar_t path[MAX_PATH];
+		static char json[8192];
+		if ((std::swprintf(path, MAX_PATH, L"%ls\\modinfo.json", context->modDirectory) > 0 && ReadSmall(path, json, sizeof(json))) ||
+		    (std::swprintf(path, MAX_PATH, L"%ls\\%ls.mpq\\modinfo.json", context->modDirectory, mod) > 0 &&
+		     ReadSmall(path, json, sizeof(json)))) {
+			bas::ModinfoSavePath(json, savepath, sizeof(savepath));
+		}
+	}
+	PWSTR saved = nullptr;
+	if (FAILED(SHGetKnownFolderPath(FOLDERID_SavedGames, 0, nullptr, &saved)) || saved == nullptr) {
+		return;
+	}
+	wchar_t sp[MAX_PATH] = L"";
+	MultiByteToWideChar(CP_UTF8, 0, savepath, -1, sp, MAX_PATH);
+	size_t n = std::wcslen(sp);
+	while (n > 0 && (sp[n - 1] == L'/' || sp[n - 1] == L'\\')) {
+		sp[--n] = L'\0';
+	}
+	for (wchar_t* c = sp; *c != L'\0'; ++c) {
+		*c = *c == L'/' ? L'\\' : *c;
+	}
+	if (n > 0) {
+		std::swprintf(g_saveDir, MAX_PATH, L"%ls\\Diablo II Resurrected\\mods\\%ls", saved, sp);
+	} else {
+		std::swprintf(g_saveDir, MAX_PATH, L"%ls\\Diablo II Resurrected", saved);
+	}
+	CoTaskMemFree(saved);
+}
+
+// The character's pets file: next to <name>.d2s in the save folder, so it is keyed by save folder and name; a
+// character with no save there (a TCP/IP guest) uses <config folder>\bind-and-summon\<name>.pets. False for a name
+// that is not a plain character name.
 auto PetPath(const char* name, const wchar_t* suffix, wchar_t* out) noexcept -> bool {
 	if (g_petDir[0] == L'\0' || !bas::SafeName(name)) {
 		return false;
@@ -217,6 +272,11 @@ auto PetPath(const char* name, const wchar_t* suffix, wchar_t* out) noexcept -> 
 	wchar_t wide[16] {};
 	for (size_t i = 0; i < 15 && name[i] != '\0'; ++i) {
 		wide[i] = static_cast<wchar_t>(name[i]);
+	}
+	wchar_t d2s[MAX_PATH];
+	if (g_saveDir[0] != L'\0' && std::swprintf(d2s, MAX_PATH, L"%ls\\%ls.d2s", g_saveDir, wide) > 0 &&
+	    GetFileAttributesW(d2s) != INVALID_FILE_ATTRIBUTES) {
+		return std::swprintf(out, MAX_PATH, L"%ls\\%ls%ls", g_saveDir, wide, suffix) > 0;
 	}
 	return std::swprintf(out, MAX_PATH, L"%ls%ls%ls", g_petDir, wide, suffix) > 0;
 }
@@ -802,9 +862,10 @@ auto InstallPersist(const D2RL::PluginContext* context, char* report, size_t siz
 	static char toml[4096];
 	if (dir[0] != L'\0' && ReadOldSettings(dir, toml, sizeof(toml))) {
 		g_settings = bas::ParseSettings(toml);
-		plog::Info("settings from the original plugin's bindandsummon.toml");
+		plog::Info("settings from bindandsummon.toml (the original plugin's file; bind-and-summon.toml is not read)");
 	} else if (context->ReadConfig(toml, sizeof(toml) - 1)) {
 		g_settings = bas::ParseSettings(toml);
+		plog::Info("settings from bind-and-summon.toml");
 	} else {
 		plog::Warn("config not readable; using defaults");
 	}
@@ -812,6 +873,10 @@ auto InstallPersist(const D2RL::PluginContext* context, char* report, size_t siz
 	    !CreateDirectoryW(g_petDir, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
 		g_petDir[0] = L'\0';
 	}
+	FindSaveDir(context);
+	char saves[MAX_PATH * 2] = "";
+	WideCharToMultiByte(CP_UTF8, 0, g_saveDir, -1, saves, sizeof(saves), nullptr, nullptr);
+	plog::Info("pets files: next to <character>.d2s in %s, else in the config folder", saves[0] != '\0' ? saves : "(no save folder)");
 
 	Site* const sites[] = {&g_petFree, &g_warpPets, &g_findUnit, &g_skillLevel, &g_skelHead, &g_skelTail,
 	                       &g_skelRemove, &g_summonRoom, &g_bind, &g_startTable, &g_doTable};

@@ -20,8 +20,9 @@ Iron Golem is left to D2R (it already keeps it), Revive is not kept (it expires)
 (traps, Hydras, Blade Sentinels, Dopplezons) are not kept. Summons from a skill this plugin does not know (a mod's own
 summon function) are not kept either.
 
-Kept pets are written once when you leave, to `<game>\d2rloader\config\bind-and-summon\<character>.pets`, and the
-file is deleted when they come back. A damaged file is ignored.
+Kept pets are written once when you leave, to `<character>.pets` next to `<character>.d2s` in your save folder (a
+character with no save there, such as a TCP/IP guest, uses `<game>\d2rloader\config\bind-and-summon\<character>.pets`).
+The file is deleted when they come back. A damaged file is ignored.
 
 ## Requirements
 

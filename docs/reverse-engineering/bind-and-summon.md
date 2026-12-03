@@ -23,6 +23,7 @@ Skill record: `+0` id, `+0x2c` charclass (negative = blank, `0x337d80`), `+0x4c`
 `+0x110` summon, `+0x112` pet type, `+0x114` petmax calc. Data tables `+0x12d8` pet types (200 bytes each), `+0x12e0`
 their count. The record layout is checked in game on Raise Skeleton (70) before any pet is kept.
 
-Kept pets: one file per character, `<config folder>\bind-and-summon\<name>.pets` (`BAS1`, count, 16 bytes per pet), written once at the pet table free, read and deleted at the warp.
+Kept pets: one file per character, `<name>.pets` next to `<name>.d2s` in the save folder (modinfo.json savepath under
+Saved Games), else `<config folder>\bind-and-summon\<name>.pets` (`BAS1`, count, 16 bytes per pet), written once at the pet table free, read and deleted at the warp.
 
 D2R keeps one bound demon (`lf` save record, `0x531510`) and the Iron Golem (`kf`, `0x5331f0`) itself.

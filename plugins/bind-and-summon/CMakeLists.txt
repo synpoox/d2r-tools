@@ -21,7 +21,7 @@ add_library(bind_and_summon SHARED
 	src/bind-and-summon.rc
 )
 target_compile_features(bind_and_summon PRIVATE cxx_std_20)
-target_link_libraries(bind_and_summon PRIVATE D2RLPlugin::D2RLPlugin)
+target_link_libraries(bind_and_summon PRIVATE D2RLPlugin::D2RLPlugin shell32 ole32)
 set_target_properties(bind_and_summon PROPERTIES OUTPUT_NAME "bind-and-summon")
 d2rlplugin_embed_config(TARGET bind_and_summon FILE bind-and-summon.toml)
 if(MSVC)

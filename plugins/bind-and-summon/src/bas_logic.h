@@ -166,6 +166,46 @@ inline auto SafeName(const char* name) noexcept -> bool {
 	return n >= 2;
 }
 
+// The "savepath" value of a modinfo.json text, unescaped ("" when absent; false when `out` is too small). A mod's
+// saves are in Saved Games\Diablo II Resurrected\mods\<savepath>. The same reading as multispec's.
+inline auto ModinfoSavePath(const char* json, char* out, size_t size) noexcept -> bool {
+	if (out == nullptr || size == 0) {
+		return false;
+	}
+	out[0] = '\0';
+	const char* key = json != nullptr ? std::strstr(json, "\"savepath\"") : nullptr;
+	if (key == nullptr) {
+		return true;
+	}
+	const char* c = key + 10;
+	while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') {
+		++c;
+	}
+	if (*c++ != ':') {
+		return true;
+	}
+	while (*c == ' ' || *c == '\t' || *c == '\r' || *c == '\n') {
+		++c;
+	}
+	if (*c++ != '"') {
+		return true;
+	}
+	size_t n = 0;
+	for (; *c != '\0' && *c != '"'; ++c) {
+		char ch = *c;
+		if (ch == '\\' && c[1] != '\0') {
+			ch = *++c;
+		}
+		if (n + 1 >= size) {
+			out[0] = '\0';
+			return false;
+		}
+		out[n++] = ch;
+	}
+	out[n] = '\0';
+	return true;
+}
+
 // --- How a kept pet comes back, by its skill's srvdofunc ----------------------------------------------------------------
 
 enum class Restore { None, Skeleton, OwnDo, Demon };

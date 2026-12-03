@@ -52,6 +52,11 @@ int main() {
 	       !SafeName("abcdefghijklmnop"));
 	assert(RestoreFor(31) == Restore::Skeleton && RestoreFor(56) == Restore::OwnDo && RestoreFor(119) == Restore::OwnDo &&
 	       RestoreFor(158) == Restore::Demon && RestoreFor(57) == Restore::None && RestoreFor(58) == Restore::None);
+	char savepath[32];
+	assert(ModinfoSavePath("{\"name\": \"PD2\", \"savepath\" : \"PD2R\\\\Bank/\"}", savepath, sizeof(savepath)) &&
+	       std::strcmp(savepath, "PD2R\\Bank/") == 0);
+	assert(ModinfoSavePath("{\"name\": \"x\"}", savepath, sizeof(savepath)) && savepath[0] == '\0');
+	assert(!ModinfoSavePath("{\"savepath\": \"a-folder-name-longer-than-thirty-two-chars\"}", savepath, sizeof(savepath)) && savepath[0] == '\0');
 
 	Pattern p {};
 	assert(ParsePattern("48 8B ?? 05", &p) && p.size == 4 && p.wild[2] && p.bytes[3] == 0x05);
