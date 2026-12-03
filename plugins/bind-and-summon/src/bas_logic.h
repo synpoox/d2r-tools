@@ -119,9 +119,10 @@ struct SavedPet {
 	int32_t monster;
 	int32_t skill;
 	int32_t level;
-	int32_t demon;  // 1: a bound demon
+	int32_t demon;     // 1: a bound demon
+	uint8_t look[16];  // the monster's components: a skeleton's gear, a Skeletal Mage's element
 };
-static_assert(sizeof(SavedPet) == 16);
+static_assert(sizeof(SavedPet) == 32);
 
 constexpr uint8_t FileMagic[4] = {'B', 'A', 'S', '1'};
 constexpr size_t FileHeader = 8;  // magic, uint32 count

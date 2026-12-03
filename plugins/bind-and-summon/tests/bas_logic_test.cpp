@@ -37,11 +37,11 @@ int main() {
 	assert(n == 1 && out[0] == 0);
 
 	// The pets file: a round trip; a bad magic, a cut file or a huge count is refused
-	const SavedPet pets[2] = {{363, 70, 20, 0}, {612, 158, 18, 1}};
+	const SavedPet pets[2] = {{363, 70, 20, 0, {2, 1, 1, 2, 2, 0, 0, 0, 0, 0, 0, 2, 2}}, {612, 158, 18, 1, {}}};
 	uint8_t file[MaxFileSize];
 	SavedPet back[MaxPets];
 	const size_t size = EncodePets(pets, 2, file);
-	assert(size == FileHeader + 32 && DecodePets(file, size, back) == 2 && std::memcmp(back, pets, sizeof(pets)) == 0);
+	assert(size == FileHeader + 64 && DecodePets(file, size, back) == 2 && std::memcmp(back, pets, sizeof(pets)) == 0);
 	assert(DecodePets(file, size - 1, back) == -1 && DecodePets(file, 3, back) == -1);
 	assert(EncodePets(pets, 0, file) == FileHeader && DecodePets(file, FileHeader, back) == 0);
 	file[0] = 'X';

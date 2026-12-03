@@ -11,7 +11,8 @@ original is used; its settings file `bindandsummon.toml` is still read. See [NOT
 
 - **Summons come with you**: skeletons, golems, Valkyries, wolves, spirits, ravens, vines, shadows and the Warlock's
   demons are kept when you leave a game (also when you close it) and summoned next to you in the next game, at your
-  current skill level. Each is summoned by its own skill, as a cast does; skeletons and Skeletal Mages keep their kind.
+  current skill level. Each is summoned by its own skill, as a cast does; skeletons keep their gear and Skeletal Mages
+  their element. They come back as you enter the game, also after the game was closed.
 - **More than one bound demon**: D2R itself keeps one bound demon; the rest come back too.
 - **Any class**: bound demons are kept for other classes too (Bind Demon from an item).
 - **Skeletons without a corpse** (optional).
