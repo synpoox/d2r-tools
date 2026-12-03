@@ -13,6 +13,8 @@ See [NOTICE.md](NOTICE.md).
   and starts again after a weapon swap or when you enter a game.
 - **One emanation**: the same aura on both skills performs once (optional).
 - **Move-only clicks**: a left click on a monster with an aura on the left skill walks to it (D2R does nothing).
+- **Controller auras**: a controller button bound to a left skill aura starts it. Without this D2R sets the skill back
+  to Attack right after the press.
 
 The game lets you put an aura on the left skill only when its Skills.txt row has `leftskill=1`. This plugin does not
 change game data: a mod sets that column for the auras it wants on the left.
@@ -45,6 +47,7 @@ enabled = true            # false turns the whole plugin off
 left_slot_auras = true    # an aura on the left skill runs
 single_emanation = true   # the same aura on both skills performs once
 move_only_clicks = true   # a left click on a monster with a left aura walks to it
+controller_auras = true   # a controller button bound to a left aura starts it
 ```
 
 `left-click-auras` in the console prints which parts are on and how often the left aura started, ticked and cast.
@@ -58,8 +61,8 @@ whose signature is not found, or whose code another plugin already changed, stay
 ## Not included
 
 - The original's `level_up_in_place` and `takeover_in_place` options.
-- Controller-specific handling: the plugin works on the server's skill selection, so it does not depend on the input
-  device, but it was not checked with a controller.
+- Auras toggled off by another plugin: with one emanation on, a left aura that matches the right aura does not
+  perform even if another plugin (such as better-auras) has switched the right one off.
 
 ## License
 

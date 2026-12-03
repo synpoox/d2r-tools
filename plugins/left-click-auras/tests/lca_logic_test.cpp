@@ -8,7 +8,7 @@ int main() {
 	using namespace lca;
 
 	const Settings defaults = ParseSettings(nullptr);
-	assert(defaults.enabled && defaults.leftSlotAuras && defaults.singleEmanation && defaults.moveOnlyClicks);
+	assert(defaults.enabled && defaults.leftSlotAuras && defaults.singleEmanation && defaults.moveOnlyClicks && defaults.controllerAuras);
 	const Settings s = ParseSettings("# x\r\n[leftclickauras]\r\nleft_slot_auras = false\nsingle_emanation=false\n"
 	                                 "move_only_clicks = maybe\n# enabled = false\n");
 	assert(s.enabled && !s.leftSlotAuras && !s.singleEmanation && s.moveOnlyClicks);

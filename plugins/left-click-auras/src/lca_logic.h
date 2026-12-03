@@ -12,6 +12,7 @@ struct Settings {
 	bool leftSlotAuras = true;     // an aura on the left skill runs, with its own timer
 	bool singleEmanation = true;   // the same aura on both skills performs once
 	bool moveOnlyClicks = true;    // a left click on a monster with a left aura walks to it
+	bool controllerAuras = true;   // a controller button with a left aura starts it instead of resetting to Attack
 };
 
 // The TOML subset the default file uses: `key = true|false` lines and comments. Unknown keys and bad values keep the
@@ -24,7 +25,8 @@ inline auto ParseSettings(const char* toml) noexcept -> Settings {
 	static constexpr Key Keys[] = {{"enabled", &Settings::enabled},
 	                               {"left_slot_auras", &Settings::leftSlotAuras},
 	                               {"single_emanation", &Settings::singleEmanation},
-	                               {"move_only_clicks", &Settings::moveOnlyClicks}};
+	                               {"move_only_clicks", &Settings::moveOnlyClicks},
+	                               {"controller_auras", &Settings::controllerAuras}};
 	Settings s;
 	if (toml == nullptr) {
 		return s;

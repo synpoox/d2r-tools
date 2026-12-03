@@ -13,3 +13,5 @@ single_emanation = true
 
 # A left click on a monster with an aura on the left skill walks to it (D2R does nothing).
 move_only_clicks = true
+# A controller button bound to a left skill aura starts it (D2R otherwise sets the skill back to Attack).
+controller_auras = true

@@ -1,7 +1,7 @@
 # left-click-auras: runs an aura put on the left skill (D2RLoader plugin).
 #
 # Build:  tools\build.ps1 -Plugin left-click-auras -Test (from the repo root)
-# Output: build/left-click-auras/Release/left-click-auras.dll -> copy it to <game>/d2rloader/plugins/
+# Output: build/left-click-auras/Release/left-click-auras.dll -> copy it to <game>/mods/<mod>/d2rloader/plugins/ (ModScopedOnly)
 cmake_minimum_required(VERSION 3.29)
 project(left_click_auras LANGUAGES CXX RC)
 

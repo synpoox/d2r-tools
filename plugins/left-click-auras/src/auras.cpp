@@ -39,7 +39,7 @@ constexpr size_t RecPerDelay = 0x180;         // perdelay calc
 constexpr size_t GameDataFlag = 0x106, GameFrame = 0x170;
 
 using GetSkillIdFn = int32_t (*)(void* skill, const char* file, int32_t line) noexcept;
-using SkillLevelFn = int32_t (*)(void* unit, void* skill, int32_t withBonus) noexcept;
+using SkillLevelFn = int32_t (*)(void* unit, void* skill, int32_t withBonus, int32_t a4) noexcept;  // vanilla passes a4 = 0
 using RecordFn = uint8_t* (*)(uint32_t dataFlag, int32_t skill) noexcept;
 using IsDeadFn = int32_t (*)(void* unit) noexcept;
 using GetCastIdFn = uint32_t (*)(void* unit) noexcept;
@@ -95,6 +95,9 @@ Site g_rearm {"aura reschedule", "44 8B 80 80 01 00 00 45 8B CF 41 0F B6 8E 06 0
 Site g_select {"skill select", "41 83 F8 05 0F 84 ?? ?? ?? ?? ?? ?? ?? ?? ?? 55 41 56 41 57 48 83 EC 40 48 89 5C 24 60 45 8B F0 44 8B FA 48 8B E9", nullptr};
 // The client's world click 0x102490 at +0x273: the call at +0x50 asks whether the clicked skill is usable (0x33f770)
 Site g_click {"world click", "E8 ?? ?? ?? ?? 41 B8 2E 0A 00 00 48 8D 15 ?? ?? ?? ?? 49 8B CF 8B E8 E8 ?? ?? ?? ?? 83 7C 24 68 00 8B F0 75 20 8B C5 83 E8 02 74 0A 83 E8 02 74 05 83 F8 01 75 0F F6 C3 02 74 0A 41 83 FC 01 0F 85 ?? ?? ?? ?? 4C 8B 64 24 70 49 8B 16 49 8B CC E8 ?? ?? ?? ?? 85 C0", nullptr};
+// Client 0x14a930 "is this skill bound to a controller button on this side": the controller's skill confirmation asks
+// it for side 0 (right) only, and sets the skill back to Attack when the answer is no
+Site g_bound {"controller binding", "48 83 EC 28 41 8B C0 44 0F B6 CA 41 83 F8 FF 74 1D 41 B8 FF FF FF FF 8B D0 41 0F B6 C9 E8 ?? ?? ?? ?? 83 F8 FF 74 07 B0 01 48 83 C4 28 C3 32 C0 48 83 C4 28 C3", nullptr};
 constexpr const char* UsableBytes = "48 85 C9 74 09 48 85 D2 74 04 8B 42 10 C3";
 
 // --- State --------------------------------------------------------------------------------------------------------
@@ -102,13 +105,15 @@ constexpr const char* UsableBytes = "48 85 C9 74 09 48 85 D2 74 04 8B 42 10 C3";
 const D2RL::PluginContext* g_context = nullptr;
 lca::Settings g_settings;
 Engine g_engine {};
-bool g_leftOn = false, g_moveOn = false;
+bool g_leftOn = false, g_moveOn = false, g_padOn = false;
 EventFn g_tickOriginal = nullptr;
 SelectFn g_selectOriginal = nullptr;
 UsableFn g_usableOriginal = nullptr;
+using BoundFn = uint8_t (*)(void* bindings, uint8_t side, int32_t skill) noexcept;
+BoundFn g_boundOriginal = nullptr;
 const uint8_t* g_clickReturn = nullptr;
 const char* g_selectWhere = "entry";
-std::atomic<uint32_t> g_starts {0}, g_ticks {0}, g_casts {0}, g_stops {0}, g_walks {0}, g_faults {0};
+std::atomic<uint32_t> g_starts {0}, g_ticks {0}, g_casts {0}, g_stops {0}, g_walks {0}, g_pads {0}, g_faults {0};
 char g_report[400] = "not installed";
 
 template <typename T>
@@ -166,6 +171,16 @@ void Arm(void* game, void* unit, int32_t frame, int32_t castId, int32_t ran) noe
 	g_engine.addEvent(game, unit, AuraEvent, frame, LeftKey, castId, ran);
 }
 
+auto GuardedDispatch(void* game, void* unit, int32_t skill, int32_t level) noexcept -> bool {
+	__try {
+		g_engine.dispatch(game, unit, skill, level, 1, 0, 0);
+		return true;
+	} __except (EXCEPTION_EXECUTE_HANDLER) {
+		Fault("left aura cast");
+		return false;
+	}
+}
+
 // One tick of the left aura's timer: a4 = its cast id, a5 = the aura it ran last tick (0: a fresh start)
 void LeftTick(void* game, void* unit, int32_t castId, int32_t ran) noexcept {
 	++g_ticks;
@@ -197,15 +212,20 @@ void LeftTick(void* game, void* unit, int32_t castId, int32_t ran) noexcept {
 		return;
 	}
 	// The level with every bonus, read again each tick as the right skill's timer does
-	const int32_t level = g_engine.skillLevel(unit, leftSkill, 1);
+	const int32_t level = g_engine.skillLevel(unit, leftSkill, 1, 0);
 	if (plan.cast && level > 0) {
 		++g_casts;
 		const uint32_t oldCastId = g_engine.getCastId(unit);
 		g_engine.setCastId(unit, static_cast<uint32_t>(castId));
 		g_engine.setFlag(unit, CastFlag, 1);
-		g_engine.dispatch(game, unit, left, level, 1, 0, 0);
+		const bool cast = GuardedDispatch(game, unit, left, level);
 		g_engine.setFlag(unit, CastFlag, 0);
 		g_engine.setCastId(unit, oldCastId);
+		if (!cast) {
+			// The cast faulted: the unit's cast state is back, and this timer stops rather than fault every period
+			g_engine.removeEvent(game, unit, AuraEvent, LeftKey);
+			return;
+		}
 	}
 	const int32_t delay = g_engine.perDelay(dataFlag, unit, At<int32_t>(leftRec, RecPerDelay), left, level > 0 ? level : 1);
 	Arm(game, unit, lca::NextTickFrame(At<int32_t>(game, GameFrame), delay), castId, left);
@@ -229,8 +249,10 @@ void AfterSelect(void* unit, int32_t isLeft, int32_t previousLeft) noexcept {
 		}
 		return;
 	}
-	if (previousLeft > 0 && previousLeft != left) {
-		// Stop the replaced aura now, as vanilla does for the right skill; the tick logic keeps a shared state
+	const uint8_t* previousRec = previousLeft > 0 ? g_engine.record(dataFlag, previousLeft) : nullptr;
+	if (previousLeft != left && IsAura(previousRec)) {
+		// Stop the replaced aura now, as vanilla does for the right skill; the tick logic keeps a shared state.
+		// Only an aura: a skill such as Frenzy also names an aurastate, but its state is not the left timer's.
 		lca::TickInput in {};
 		const int32_t right = SkillId(SkillEntry(unit, SkillsRight));
 		const uint8_t* rightRec = right > 0 ? g_engine.record(dataFlag, right) : nullptr;
@@ -239,7 +261,7 @@ void AfterSelect(void* unit, int32_t isLeft, int32_t previousLeft) noexcept {
 		in.ran = previousLeft;
 		in.right = right;
 		in.rightIsAura = IsAura(rightRec);
-		in.ranState = AuraState(dataFlag, g_engine.record(dataFlag, previousLeft));
+		in.ranState = AuraState(dataFlag, previousRec);
 		in.leftState = AuraState(dataFlag, leftRec);
 		in.rightState = in.rightIsAura ? AuraState(dataFlag, rightRec) : -1;
 		if (lca::PlanTick(in).removeRanState) {
@@ -317,14 +339,40 @@ auto UsableHook(void* unit, void* skill) noexcept -> int32_t {
 	return usable;
 }
 
+// A skill bound on the left side counts as bound when the right side is asked: the confirmation then keeps it, and
+// the button's own side (left) selects it. Only side 0 is widened; a skill bound on neither side stays unbound.
+auto BoundHook(void* bindings, uint8_t side, int32_t skill) noexcept -> uint8_t {
+	if (g_boundOriginal(bindings, side, skill) != 0) {
+		return 1;
+	}
+	if (side == 0 && skill > 0 && g_boundOriginal(bindings, 1, skill) != 0) {
+		++g_pads;
+		return 1;
+	}
+	return 0;
+}
+
 // --- Install --------------------------------------------------------------------------------------------------------
 
-auto Sections(uintptr_t exeBase, bool executable, const IMAGE_SECTION_HEADER** first) noexcept -> unsigned {
+auto Sections(uintptr_t exeBase, const IMAGE_SECTION_HEADER** first) noexcept -> unsigned {
 	const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(exeBase);
 	const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(exeBase + static_cast<uintptr_t>(dos->e_lfanew));
 	*first = IMAGE_FIRST_SECTION(nt);
-	(void)executable;
 	return nt->FileHeader.NumberOfSections;
+}
+
+// True when [p, p + size) lies inside one section of the game image (an executable one when `code`)
+auto InImage(const void* p, size_t size, bool code) noexcept -> bool {
+	const uintptr_t at = reinterpret_cast<uintptr_t>(p);
+	const IMAGE_SECTION_HEADER* section = nullptr;
+	const unsigned count = Sections(g_context->exeBase, &section);
+	for (unsigned i = 0; i < count; ++i, ++section) {
+		const uintptr_t start = g_context->exeBase + section->VirtualAddress;
+		if ((!code || (section->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0) && at >= start && at + size <= start + section->Misc.VirtualSize) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // A site found 0 or 2+ times stays null and is named in `missing`
@@ -333,7 +381,7 @@ void FindSite(uintptr_t exeBase, Site& site, char* missing, size_t size) noexcep
 	site.at = nullptr;
 	int found = 0;
 	const IMAGE_SECTION_HEADER* section = nullptr;
-	const unsigned count = Sections(exeBase, true, &section);
+	const unsigned count = Sections(exeBase, &section);
 	if (lca::ParsePattern(site.pattern, &pattern)) {
 		for (unsigned i = 0; i < count; ++i, ++section) {
 			if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 || section->Misc.VirtualSize == 0) {
@@ -358,7 +406,9 @@ void FindSite(uintptr_t exeBase, Site& site, char* missing, size_t size) noexcep
 
 template <typename Fn>
 auto Call(const Site& site, size_t offset, Fn* out) noexcept -> bool {
-	*out = site.at != nullptr ? reinterpret_cast<Fn>(const_cast<uint8_t*>(lca::CallTarget(site.at + offset))) : nullptr;
+	// The CALL displacements are wild in the signatures: a target outside the game's code is not the game's function
+	const uint8_t* target = site.at != nullptr ? lca::CallTarget(site.at + offset) : nullptr;
+	*out = target != nullptr && InImage(target, 1, true) ? reinterpret_cast<Fn>(const_cast<uint8_t*>(target)) : nullptr;
 	return *out != nullptr;
 }
 
@@ -377,15 +427,11 @@ auto ResolveCastId() noexcept -> bool {
 
 // Offsets from the tick's entry (0x437460); every one is a CALL inside the signed range
 auto ResolveServer() noexcept -> bool {
-	if (g_tick.at == nullptr || g_rearm.at == nullptr) {
+	if (g_tick.at == nullptr || g_rearm.at == nullptr || g_engine.auraMask == nullptr) {
 		return false;
 	}
-	const uint8_t* entry = g_tick.at - TickSkip;
 	Engine& e = g_engine;
-	const Site tick {"", "", entry};
-	int32_t disp = 0;
-	std::memcpy(&disp, entry + 0x94 + 2, sizeof(disp));  // test byte ptr [rip+mask], cl
-	e.auraMask = entry + 0x94 + 6 + disp;
+	const Site tick {"", "", g_tick.at - TickSkip};
 	return Call(tick, 0x5a, &e.skillId) && Call(tick, 0x6e, &e.skillLevel) && Call(tick, 0x7f, &e.record) &&
 	       Call(tick, 0xa3, &e.isDead) && Call(tick, 0xd8, &e.getCastId) && Call(tick, 0xf8, &e.setFlag) &&
 	       Call(tick, 0x11e, &e.dispatch) && Call(tick, 0x164, &e.stateCount) && Call(tick, 0x175, &e.stateOff) &&
@@ -396,81 +442,89 @@ auto ResolveServer() noexcept -> bool {
 
 auto Mutations() noexcept -> const D2RL::MutationService* {
 	const D2RL::MutationService* service = nullptr;
-	return g_context->QueryService(&service) == D2RL::ServiceQueryResult::Success ? service : nullptr;
+	return g_context->QueryService(&service) == D2RL::ServiceQueryResult::Success &&
+	               D2RL::HasMutationServiceField(service, D2RL::MutationServiceRequiredSize)
+	           ? service
+	           : nullptr;
 }
 
 auto Rva(const void* at) noexcept -> uint64_t {
 	return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(at) - g_context->exeBase);
 }
 
-// One transaction: stage, commit, and (for a hook) fetch the original. Nothing stays changed on any failure.
-auto Commit(const D2RL::MutationService* m, D2RL::Mutations::TransactionHandle tx, const char* what) noexcept -> bool {
+// Commits `tx`; on failure cancels it (a second restore attempt after RollbackFailed, as the SDK asks) and says in
+// `restored` whether nothing of it stayed active. Plugins load before any game exists, so no caller reaches a hook
+// before its call-through pointer is stored right after this returns.
+auto Commit(const D2RL::MutationService* m, D2RL::Mutations::TransactionHandle tx, const char* what, bool* restored) noexcept -> bool {
 	D2RL::Mutations::CommitResult result {};
 	result.structSize = D2RL::Mutations::CommitResultSize;
 	const auto r = m->commit(g_context, tx, &result);
-	if (r != D2RL::Mutations::Result::Success || result.result != D2RL::Mutations::Result::Success) {
-		plog::Warn("%s: commit refused (result %u, reason %u)", what, static_cast<unsigned>(result.result),
-		           static_cast<unsigned>(result.failureReason));
-		return false;
+	*restored = true;
+	if (r == D2RL::Mutations::Result::Success && result.result == D2RL::Mutations::Result::Success) {
+		return true;
 	}
-	return true;
+	m->cancelTransaction(g_context, tx);
+	*restored = (static_cast<uint32_t>(result.flags) & static_cast<uint32_t>(D2RL::Mutations::CommitFlags::OriginalStateRestored)) != 0;
+	plog::Warn("%s: commit refused (result %u, reason %u)%s", what, static_cast<unsigned>(result.result),
+	           static_cast<unsigned>(result.failureReason), *restored ? "" : "; the loader could not restore every part");
+	return false;
 }
 
-auto HookOne(const D2RL::MutationService* m, const uint8_t* at, size_t expectedSize, void* target, void** original, const char* what) noexcept
-    -> bool {
-	D2RL::Mutations::TransactionHandle tx = D2RL::Mutations::InvalidTransactionHandle;
-	if (m->beginTransaction(g_context, &tx) != D2RL::Mutations::Result::Success) {
-		return false;
-	}
+auto StageHook(const D2RL::MutationService* m, D2RL::Mutations::TransactionHandle tx, const uint8_t* at, size_t expectedSize, void* target,
+               D2RL::Mutations::OperationHandle* op, const char* what) noexcept -> bool {
 	D2RL::Mutations::InlineHookRequest request {};
 	request.structSize = D2RL::Mutations::InlineHookRequestSize;
 	request.rva = Rva(at);
 	request.expected = at;  // the bytes the signature just matched
 	request.expectedSize = static_cast<uint32_t>(expectedSize);
 	request.target = target;
-	D2RL::Mutations::OperationHandle op = D2RL::Mutations::InvalidOperationHandle;
-	const auto staged = m->stageInlineHook(g_context, tx, &request, &op);
+	const auto staged = m->stageInlineHook(g_context, tx, &request, op);
 	if (staged != D2RL::Mutations::Result::Success) {
 		plog::Warn("%s: hook at 0x%llx refused (result %u)", what, static_cast<unsigned long long>(request.rva), static_cast<unsigned>(staged));
-		m->cancelTransaction(g_context, tx);
 		return false;
 	}
-	return Commit(m, tx, what) && m->getInlineHookOriginal(g_context, tx, op, original) == D2RL::Mutations::Result::Success &&
-	       *original != nullptr;
+	return true;
 }
 
-// Event 8's slot in every unit event table (players, monsters) gets TickHook; both must hold the same handler
-auto WrapTickSlots(const D2RL::MutationService* m) noexcept -> bool {
+// The two event table slots (players, monsters) holding event 8's handler; each is followed by event 9's handler
+auto FindTickSlots(const uint8_t* slots[2]) noexcept -> bool {
 	const uintptr_t handler = reinterpret_cast<uintptr_t>(g_tick.at - TickSkip);
-	const uint8_t* slots[4] {};
 	int found = 0;
 	const IMAGE_SECTION_HEADER* section = nullptr;
-	const unsigned count = Sections(g_context->exeBase, false, &section);
+	const unsigned count = Sections(g_context->exeBase, &section);
 	for (unsigned i = 0; i < count; ++i, ++section) {
 		if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0 || (section->Characteristics & IMAGE_SCN_MEM_READ) == 0) {
 			continue;
 		}
 		const auto* start = reinterpret_cast<const uint8_t*>(g_context->exeBase + section->VirtualAddress);
 		for (size_t at = 0; at + 16 <= section->Misc.VirtualSize; at += 8) {
-			// Event 8 holds the tick and event 9 a function of the game image (the item aura tick)
-			if (At<uintptr_t>(start, at) == handler && At<uintptr_t>(start, at + 8) - g_context->exeBase < 0x4000000ULL) {
-				if (found < 4) {
+			if (At<uintptr_t>(start, at) == handler && InImage(reinterpret_cast<const void*>(At<uintptr_t>(start, at + 8)), 1, true)) {
+				if (found < 2) {
 					slots[found] = start + at;
 				}
 				++found;
 			}
 		}
 	}
-	if (found < 1 || found > 4) {
-		plog::Warn("aura tick: %d event table slots hold it (expected 1 to 4)", found);
+	// Fewer means another plugin owns a table's slot: the left timer would never reach this plugin there
+	if (found != 2) {
+		plog::Warn("aura tick: %d event table slots hold it (expected 2: players, monsters)", found);
 		return false;
 	}
+	return true;
+}
+
+// One transaction: both tick slots and the skill select hook go in together, or nothing does
+auto TryLeft(const D2RL::MutationService* m, const uint8_t* const slots[2], const uint8_t* select, size_t selectSize, const char* what,
+             bool* restored) noexcept -> bool {
+	*restored = true;
 	D2RL::Mutations::TransactionHandle tx = D2RL::Mutations::InvalidTransactionHandle;
 	if (m->beginTransaction(g_context, &tx) != D2RL::Mutations::Result::Success) {
 		return false;
 	}
+	static const uintptr_t handler = reinterpret_cast<uintptr_t>(g_tick.at - TickSkip);
 	static const uintptr_t hook = reinterpret_cast<uintptr_t>(&TickHook);
-	for (int k = 0; k < found; ++k) {
+	for (int k = 0; k < 2; ++k) {
 		D2RL::Mutations::BytePatchRequest request {};
 		request.structSize = D2RL::Mutations::BytePatchRequestSize;
 		request.rva = Rva(slots[k]);
@@ -485,33 +539,64 @@ auto WrapTickSlots(const D2RL::MutationService* m) noexcept -> bool {
 			return false;
 		}
 	}
+	D2RL::Mutations::OperationHandle op = D2RL::Mutations::InvalidOperationHandle;
+	if (!StageHook(m, tx, select, selectSize, reinterpret_cast<void*>(&SelectHook), &op, what)) {
+		m->cancelTransaction(g_context, tx);
+		return false;
+	}
 	g_tickOriginal = reinterpret_cast<EventFn>(handler);
-	return Commit(m, tx, "aura tick slots");
+	void* original = nullptr;
+	if (!Commit(m, tx, what, restored)) {
+		return false;
+	}
+	// shortcut: a committed hook without its call-through cannot be undone before unload; the SDK promises it exists
+	if (m->getInlineHookOriginal(g_context, tx, op, &original) != D2RL::Mutations::Result::Success || original == nullptr) {
+		plog::Error("%s: committed, but the loader gave no call-through", what);
+		return false;
+	}
+	g_selectOriginal = reinterpret_cast<SelectFn>(original);
+	return true;
 }
 
 auto InstallLeft(const D2RL::MutationService* m) noexcept -> bool {
-	if (!ResolveServer() || g_select.at == nullptr) {
-		return false;
-	}
-	// The tick slots first: a left timer armed by the select must always find its handler
-	if (!WrapTickSlots(m)) {
+	const uint8_t* slots[2] {};
+	if (!ResolveServer() || g_select.at == nullptr || !FindTickSlots(slots)) {
 		return false;
 	}
 	// Entry hook (CMP R8D,5 / JE rel32); a refused relocation falls back to the next instruction, which is where
 	// skill 5 never arrives (vanilla returns at once for it)
-	void* original = nullptr;
-	if (HookOne(m, g_select.at, 10, reinterpret_cast<void*>(&SelectHook), &original, "skill select")) {
-		g_selectOriginal = reinterpret_cast<SelectFn>(original);
+	bool restored = true;
+	if (TryLeft(m, slots, g_select.at, 10, "skill select", &restored)) {
 		return true;
 	}
-	// Only over the game's own bytes: another plugin's hook may sit there
+	// Only when the first attempt left nothing behind, and only over the game's own bytes: another plugin's hook may sit there
 	static constexpr uint8_t Body[] = {0x44, 0x89, 0x4C, 0x24, 0x20, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40};
-	g_selectWhere = "body";
-	if (std::memcmp(g_select.at + 10, Body, sizeof(Body)) == 0 && HookOne(m, g_select.at + 10, 14, reinterpret_cast<void*>(&SelectHook), &original, "skill select body")) {
-		g_selectOriginal = reinterpret_cast<SelectFn>(original);
-		return true;
+	if (!restored || std::memcmp(g_select.at + 10, Body, sizeof(Body)) != 0) {
+		return false;
 	}
-	return false;
+	g_selectWhere = "body";
+	return TryLeft(m, slots, g_select.at + 10, sizeof(Body), "skill select body", &restored);
+}
+
+// One inline hook in its own transaction; `original` gets the call-through
+auto HookFunction(const D2RL::MutationService* m, const uint8_t* at, size_t expectedSize, void* target, void** original, const char* what) noexcept
+    -> bool {
+	D2RL::Mutations::TransactionHandle tx = D2RL::Mutations::InvalidTransactionHandle;
+	if (m->beginTransaction(g_context, &tx) != D2RL::Mutations::Result::Success) {
+		return false;
+	}
+	D2RL::Mutations::OperationHandle op = D2RL::Mutations::InvalidOperationHandle;
+	if (!StageHook(m, tx, at, expectedSize, target, &op, what)) {
+		m->cancelTransaction(g_context, tx);
+		return false;
+	}
+	bool restored = true;
+	void* call = nullptr;
+	if (!Commit(m, tx, what, &restored) || m->getInlineHookOriginal(g_context, tx, op, &call) != D2RL::Mutations::Result::Success || call == nullptr) {
+		return false;
+	}
+	*original = call;
+	return true;
 }
 
 auto InstallMoveOnly(const D2RL::MutationService* m) noexcept -> bool {
@@ -522,17 +607,13 @@ auto InstallMoveOnly(const D2RL::MutationService* m) noexcept -> bool {
 	static lca::Pattern pattern;
 	size_t first = 0;
 	// The call must still reach the game's own function (another plugin may have redirected it)
-	if (usable == nullptr || !lca::ParsePattern(UsableBytes, &pattern) || lca::FindPattern(usable, pattern.size, pattern, &first) != 1) {
+	if (usable == nullptr || !lca::ParsePattern(UsableBytes, &pattern) || !InImage(usable, pattern.size, true) ||
+	    lca::FindPattern(usable, pattern.size, pattern, &first) != 1) {
 		plog::Warn("move-only clicks: the world click's usable check is not the game's (another plugin changed it)");
 		return false;
 	}
 	g_clickReturn = g_click.at + 0x55;
-	void* original = nullptr;
-	if (!HookOne(m, usable, 5, reinterpret_cast<void*>(&UsableHook), &original, "move-only clicks")) {
-		return false;
-	}
-	g_usableOriginal = reinterpret_cast<UsableFn>(original);
-	return true;
+	return HookFunction(m, usable, 5, reinterpret_cast<void*>(&UsableHook), reinterpret_cast<void**>(&g_usableOriginal), "move-only clicks");
 }
 
 }  // namespace
@@ -541,14 +622,15 @@ void InstallAuras(const D2RL::PluginContext* context, const lca::Settings& setti
 	g_context = context;
 	g_settings = settings;
 	char missing[200] = "";
-	for (Site* site : {&g_tick, &g_rearm, &g_select, &g_click}) {
+	for (Site* site : {&g_tick, &g_rearm, &g_select, &g_click, &g_bound}) {
 		FindSite(context->exeBase, *site, missing, sizeof(missing));
 	}
 	// The aura mask is read from the tick site; move-only needs it too
 	if (g_tick.at != nullptr) {
 		int32_t disp = 0;
 		std::memcpy(&disp, g_tick.at - TickSkip + 0x94 + 2, sizeof(disp));
-		g_engine.auraMask = g_tick.at - TickSkip + 0x94 + 6 + disp;
+		const uint8_t* mask = g_tick.at - TickSkip + 0x94 + 6 + disp;  // test byte ptr [rip+mask], cl
+		g_engine.auraMask = InImage(mask, 1, false) ? mask : nullptr;
 	}
 	const D2RL::MutationService* m = Mutations();
 	if (m == nullptr) {
@@ -558,13 +640,15 @@ void InstallAuras(const D2RL::PluginContext* context, const lca::Settings& setti
 	}
 	g_leftOn = settings.leftSlotAuras && InstallLeft(m);
 	g_moveOn = settings.moveOnlyClicks && InstallMoveOnly(m);
-	std::snprintf(report, reportSize, "left slot auras %s (select hook at %s), single emanation %s, move-only clicks %s%s%s",
+	g_padOn = settings.controllerAuras && g_bound.at != nullptr &&
+	          HookFunction(m, g_bound.at, 15, reinterpret_cast<void*>(&BoundHook), reinterpret_cast<void**>(&g_boundOriginal), "controller auras");
+	std::snprintf(report, reportSize, "left slot auras %s (select hook at %s), single emanation %s, move-only clicks %s, controller auras %s%s%s",
 	              g_leftOn ? "on" : "off", g_selectWhere, g_leftOn && settings.singleEmanation ? "on" : "off",
-	              g_moveOn ? "on" : "off", missing[0] != '\0' ? "; signatures not found: " : "", missing);
+	              g_moveOn ? "on" : "off", g_padOn ? "on" : "off", missing[0] != '\0' ? "; signatures not found: " : "", missing);
 	std::snprintf(g_report, sizeof(g_report), "%s", report);
 }
 
 void AurasStatus(char* out, size_t size) noexcept {
-	std::snprintf(out, size, "%s | left aura starts %u, ticks %u, casts %u, stops %u; walk clicks %u; faults %u", g_report,
-	              g_starts.load(), g_ticks.load(), g_casts.load(), g_stops.load(), g_walks.load(), g_faults.load());
+	std::snprintf(out, size, "%s | left aura starts %u, ticks %u, casts %u, stops %u; walk clicks %u; controller keeps %u; faults %u", g_report,
+	              g_starts.load(), g_ticks.load(), g_casts.load(), g_stops.load(), g_walks.load(), g_pads.load(), g_faults.load());
 }
