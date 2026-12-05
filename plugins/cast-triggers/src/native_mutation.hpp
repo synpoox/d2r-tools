@@ -61,14 +61,15 @@ public:
 
     bool Commit() noexcept {
         D2RL::Mutations::CommitResult result{.structSize = D2RL::Mutations::CommitResultSize};
-        if (service_->commit(context_, transaction_, &result) != Result::Success || result.result != Result::Success) {
+        const auto status = service_->commit(context_, transaction_, &result);
+        if (status != Result::Success || result.result != Result::Success) {
             char message[180]{};
             std::snprintf(message, sizeof message,
-                "CastTriggers: mutation commit failed (result=%u reason=%u operation=%llu).",
-                static_cast<unsigned>(result.result), static_cast<unsigned>(result.failureReason),
+                "CastTriggers: mutation commit failed (status=%u result=%u reason=%u operation=%llu).",
+                static_cast<unsigned>(status), static_cast<unsigned>(result.result), static_cast<unsigned>(result.failureReason),
                 static_cast<unsigned long long>(result.operation));
             context_->LogError(message);
-            if (result.result == Result::RollbackFailed
+            if (status == Result::RollbackFailed || result.result == Result::RollbackFailed
                     || result.failureReason == D2RL::Mutations::FailureReason::RollbackFailed) {
                 FailFast("CastTriggers: loader failed to restore native code after mutation failure.");
             }
