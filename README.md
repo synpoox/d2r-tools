@@ -22,14 +22,13 @@ Each plugin's README has its features, config and tested game version; its `CHAN
 
 ## Installation
 
-Requires Diablo II: Resurrected with D2RLoader, with support and validation recorded per plugin (offline or TCP/IP; never Battle.net online play).
+Requires Diablo II: Resurrected and D2RLoader. See each plugin for supported versions and offline or TCP/IP validation.
 
 1. Download a plugin's `<plugin>-X.Y.Z.zip` (or the bundle with every plugin) from the latest
    [release](../../releases/latest), and extract the DLL.
 2. Close the game. Copy the DLL to `<game>\d2rloader\plugins\` (works with every mod), or to
    `<game>\mods\<Mod>\d2rloader\plugins\` for one mod only. Install Cast Triggers and Left Click Auras in the mod folder. Use one location per plugin.
-3. Start the game through D2RLoader. On first start the plugin writes its default config to
-   `<game>\d2rloader\config\<plugin>.toml`; edit it and restart to change settings.
+3. Start the game through D2RLoader. The plugin README lists its config filename. A mod-scoped plugin uses the mod’s d2rloader/config folder. A game-wide plugin uses the game’s d2rloader/config folder. Restart after editing the config.
 
 To update, replace the DLL. Plugins that change shared game state must be the same version on every player in a
 multiplayer game; the plugin README says which. Plugins have no version gate: each attempts to load and run on any game or D2RLoader version. After a game update one can crash; the cause is written to that plugin's log.
