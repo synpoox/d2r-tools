@@ -310,6 +310,11 @@ bool Stage(NativeMutation& mutation) noexcept {
     g_installed=true;return true;
 }
 void Enable() noexcept {g_enabled.store(g_installed,std::memory_order_release);}
+void AbortStaging() noexcept {
+    g_patches=0;
+    g_installed=false;
+    Stop();
+}
 void Stop() noexcept {
     g_enabled.store(false,std::memory_order_release);
     if(g_patches==0) {

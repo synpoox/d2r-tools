@@ -5,6 +5,8 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <exception>
+#include <Windows.h>
 
 namespace RuffnecKk::CastTriggers {
 
@@ -66,6 +68,10 @@ public:
                 static_cast<unsigned>(result.result), static_cast<unsigned>(result.failureReason),
                 static_cast<unsigned long long>(result.operation));
             context_->LogError(message);
+            if (result.result == Result::RollbackFailed
+                    || result.failureReason == D2RL::Mutations::FailureReason::RollbackFailed) {
+                FailFast("CastTriggers: loader failed to restore native code after mutation failure.");
+            }
             return false;
         }
         committed_ = true;
@@ -73,8 +79,7 @@ public:
             void* original{};
             if (service_->getInlineHookOriginal(context_, transaction_, originals_[i].operation, &original) != Result::Success
                     || !original) {
-                context_->LogError("CastTriggers: D2RLoader did not return a committed hook's original.");
-                return false;
+                FailFast("CastTriggers: loader did not return a committed hook's original.");
             }
             std::memcpy(originals_[i].address, &original, sizeof original);
         }
@@ -82,6 +87,14 @@ public:
     }
 
 private:
+    // Unrecoverable loader failure: executing one of the installed wrappers
+    // without its original would run with an invalid native call target.
+    [[noreturn]] void FailFast(const char* message) const noexcept {
+        context_->LogError(message);
+        RaiseFailFastException(nullptr, nullptr, 0);
+        std::terminate();
+    }
+
     using Result = D2RL::Mutations::Result;
     struct Original {
         D2RL::Mutations::OperationHandle operation{};
@@ -90,7 +103,7 @@ private:
     const D2RL::PluginContext* context_;
     const D2RL::MutationService* service_{};
     D2RL::Mutations::TransactionHandle transaction_{};
-    std::array<Original, 16> originals_{};
+    std::array<Original, 20> originals_{};
     std::size_t count_{};
     bool committed_{};
 };

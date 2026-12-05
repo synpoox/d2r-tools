@@ -18,6 +18,7 @@
 #include "wide_event_provider.hpp"
 #include "teleport_dispatch.hpp"
 #include "teleport_contract.hpp"
+#include "teleport_core140.hpp"
 #if defined(RUFFNECKK_DAMAGE_CLEANUP_V1)
 #include "damage_cleanup_provider.hpp"
 #define RUFFNECKK_CAST_VERSION "1.0.2"
@@ -2791,10 +2792,6 @@ std::int32_t __fastcall HookSkillHandler(
 }
 
 bool InstallHooks() noexcept {
-    if (!teleport::Validate(Base)) {
-        Context->LogError("CastTriggers: teleport native contract mismatch; no hooks installed.");
-        return false;
-    }
     NativeMutation mutation(Context);
     if (!mutation) {
         Context->LogError("CastTriggers: D2RLoader MutationService is unavailable.");
@@ -2847,6 +2844,13 @@ bool InstallHooks() noexcept {
     // Loader 1.4 moves four callers into D2RCore. The live native entry
     // points handle the same roles and also receive Core's direct calls.
     const bool directSourceHooks = WideEventProvider.exportRva == wide_events::Core140.exportRva;
+    const bool coreReceiverValidated = directSourceHooks && teleport::ValidateClientReceiver140(
+        Base, core, reinterpret_cast<const void*>(GetProcAddress(reinterpret_cast<HMODULE>(core),
+            "DispatchImageServerCommand")));
+    if ((directSourceHooks && !coreReceiverValidated) || !teleport::Validate(Base, coreReceiverValidated)) {
+        Context->LogError("CastTriggers: teleport native or Core receiver contract mismatch; no hooks installed.");
+        return false;
+    }
     if (directSourceHooks && !SourceAndPositionEntriesPristine) {
         Context->LogError("CastTriggers: loader 1.4 source/input entries are already owned.");
         return false;
@@ -3182,7 +3186,7 @@ void __cdecl OnDataTablesLoaded(
     }
     ResolveNativeFunctions();
     if (!InstallHooks()) {
-        ProcPresentation::Stop();
+        ProcPresentation::AbortStaging();
         RefuseDeferredNativeActivation(
             "CastTriggers: deferred hook installation failed; plugin remains loaded and inert.");
         return;

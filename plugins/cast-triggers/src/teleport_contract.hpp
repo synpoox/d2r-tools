@@ -174,7 +174,7 @@ inline constexpr std::array<std::uint8_t,226> Notify48F66ABytes{
     0x8B,0x14,0xFA,0xE8,0x06,0x9E,0x0A,0x00,0xEB,0x03,0x48,0xFF,0xC3,0x48,0xFF,0xC7,0x48,0x3B,0x5D,0xD8,
     0x0F,0x82,0x58,0xFF,0xFF,0xFF,
 };
-inline bool Validate(const std::uint8_t* base) noexcept {
+inline bool Validate(const std::uint8_t* base, bool coreReceiverValidated = false) noexcept {
     return callsites::Validate(base,Sites)
         && std::memcmp(base+0x47FC60,Notify47FC60Bytes.data(),Notify47FC60Bytes.size())==0
         && std::memcmp(base+0x5391A0,Notify5391A0Bytes.data(),Notify5391A0Bytes.size())==0
@@ -187,7 +187,7 @@ inline bool Validate(const std::uint8_t* base) noexcept {
         && std::memcmp(base+0x341A30,Notify341A30Bytes.data(),Notify341A30Bytes.size())==0
         && std::memcmp(base+0x34A356,Notify34A356Bytes.data(),Notify34A356Bytes.size())==0
         && std::memcmp(base+0x53A8F5,Notify53A8F5Bytes.data(),Notify53A8F5Bytes.size())==0
-        && std::memcmp(base+0x12BD00,Notify12BD00Bytes.data(),Notify12BD00Bytes.size())==0
+        && (coreReceiverValidated || std::memcmp(base+0x12BD00,Notify12BD00Bytes.data(),Notify12BD00Bytes.size())==0)
         && std::memcmp(base+0x48F66A,Notify48F66ABytes.data(),Notify48F66ABytes.size())==0
         && std::memcmp(base+0x554C40,TeleportBytes.data(),TeleportBytes.size())==0
         && std::memcmp(base+0x491CA0,RelocationBytes.data(),RelocationBytes.size())==0

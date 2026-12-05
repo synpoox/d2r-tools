@@ -8,6 +8,7 @@ struct Options { bool serverAim{true}; bool clientAim{true}; bool missileRewind{
 bool Prepare(const D2RL::PluginContext*, Options) noexcept;
 bool Stage(NativeMutation&) noexcept;
 void Enable() noexcept;
+void AbortStaging() noexcept;
 void Stop() noexcept;
 void Describe(char*, std::size_t) noexcept;
 }

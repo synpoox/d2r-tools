@@ -6,6 +6,8 @@
 #include <cassert>
 #include <iostream>
 using namespace RuffnecKk::CastTriggers::ProcPresentation;
+using RuffnecKk::CastTriggers::NativeMutation;
+using namespace D2RL::Mutations;
 extern "C" unsigned PresentationTargetProbe(void*,void*,unsigned,unsigned);
 extern "C" void PresentationTargetResume();
 extern "C" void* PresentationRewindProbe(void*,void*);
@@ -14,11 +16,17 @@ unsigned creations{}, checks{}, failCheck{}, writes{}, failWrite{};
 bool CheckBytes(const D2RL::PluginContext*,std::uint64_t,const void*,std::uint32_t) noexcept {
     return ++checks!=failCheck;
 }
-bool PatchBytes(const D2RL::PluginContext*,std::uint64_t,const void*,std::uint32_t,const void*,std::uint32_t) noexcept {
-    return ++writes!=failWrite;
+unsigned commits{}, cancels{};
+Result Begin(const D2RL::PluginContext*, TransactionHandle* transaction) noexcept {
+    *transaction = 1;
+    return Result::Success;
 }
-bool InlineHook(const D2RL::PluginContext*,const D2RL::InlineHookRegistration* hook) noexcept {
-    assert(hook && hook->original == nullptr);
+Result StagePatch(const D2RL::PluginContext*, TransactionHandle, const BytePatchRequest* patch, OperationHandle*) noexcept {
+    assert(patch && patch->expectedSize == patch->size);
+    return ++writes == failWrite ? Result::Conflict : Result::Success;
+}
+Result StageHook(const D2RL::PluginContext*, TransactionHandle, const InlineHookRequest* hook, OperationHandle*) noexcept {
+    assert(hook);
     if(hook->rva == ClientTargetHookRva) {
         assert(hook->expectedSize == 9 && hook->target == RelayAddress(ClientTargetBlock));
         assert(std::memcmp(hook->expected,ClientTargetHookExpected.data(),9)==0);
@@ -27,7 +35,30 @@ bool InlineHook(const D2RL::PluginContext*,const D2RL::InlineHookRegistration* h
         assert(hook->target == RelayAddress(ClientRewindBlock));
         assert(std::memcmp(hook->expected,ClientRewindHookExpected.data(),5)==0);
     }
-    return ++writes!=failWrite;
+    return ++writes == failWrite ? Result::Conflict : Result::Success;
+}
+Result Commit(const D2RL::PluginContext*, TransactionHandle, CommitResult* result) noexcept {
+    ++commits;
+    result->result = Result::Success;
+    return Result::Success;
+}
+Result GetOriginal(const D2RL::PluginContext*, TransactionHandle, OperationHandle, void**) noexcept {
+    assert(false);
+    return Result::InvalidArgument;
+}
+Result Cancel(const D2RL::PluginContext*, TransactionHandle) noexcept {
+    ++cancels;
+    return Result::Success;
+}
+D2RL::ServiceQueryResult QueryService(const D2RL::PluginContext*, D2RL::ServiceId id, std::uint32_t version, const void** service) noexcept {
+    static const D2RL::MutationService mutation{
+        .serviceSize = sizeof(D2RL::MutationService), .serviceVersion = D2RL::MutationService::AbiVersion,
+        .beginTransaction = Begin, .stageBytePatch = StagePatch, .stageInlineHook = StageHook,
+        .commit = Commit, .getInlineHookOriginal = GetOriginal, .cancelTransaction = Cancel,
+    };
+    assert(id == D2RL::ServiceId::Mutation && version == D2RL::MutationService::AbiVersion);
+    *service = &mutation;
+    return D2RL::ServiceQueryResult::Success;
 }
 void* Creator(void* command,int zero) noexcept {assert(zero==0);++creations;return command;}
 int main() {
@@ -39,7 +70,7 @@ int main() {
     assert(!ruffneckk::cast_triggers::ParseToml("[proc_presentation]\nclient_proc_aim=1",config,error));
     assert(!ruffneckk::cast_triggers::ParseToml("[proc_presentation]\ncast_trigger=true",config,error));
     D2RL::PluginApi api{};api.apiSize=sizeof(api);
-    api.checkExpectedBytes=&CheckBytes;api.patchBytes=&PatchBytes;api.installInlineHook=&InlineHook;
+    api.checkExpectedBytes=&CheckBytes;api.queryService=&QueryService;
     D2RL::PluginContext ctx{};ctx.contextSize=sizeof(ctx);ctx.api=&api;ctx.exeBase=0x140000000;
     g_ctx=&ctx;g_options={};checks=0;assert(ValidateSelected());const unsigned checkCount=checks;
     assert(checkCount>=13);
@@ -49,7 +80,9 @@ int main() {
         assert(!Prepare(&ctx,{}));assert(writes==0 && !g_prepared && !g_relayPage);
     }
     failCheck=0;
-    assert(Prepare(&ctx,{false,false,false}));assert(Install());Enable();
+    assert(Prepare(&ctx,{false,false,false}));
+    { NativeMutation mutation(&ctx); assert(mutation && Stage(mutation)); }
+    Enable();
     assert(writes==0);Stop();g_installed=false;
     g_options={};
     std::array<std::uint8_t,0x80> unit{};std::array<std::uint8_t,0x100> path{};
@@ -109,15 +142,22 @@ int main() {
         else assert(context.Rdi==102 && context.Rsi==103 && context.Rbx==104 && context.Rbp==105);
     }
         }
-    // Fail each Loader registration independently. Never mark the module active
-    // or issue later writes after failure; report how many patches remain.
+    // Fail each staged Loader operation independently. No failure can commit
+    // the partial transaction or enable the client wrappers.
     for(unsigned fail=1;fail<=4;++fail) {
         writes=0;failWrite=fail;g_prepared=true;g_installed=false;g_failed=false;g_patches=0;
-        assert(!Install());Enable();
+        { NativeMutation mutation(&ctx); assert(mutation && !Stage(mutation)); }
+        Enable();
         assert(!g_enabled && g_failed && writes==fail && g_patches==fail-1);
+        assert(commits==0 && cancels==fail+1);
     }
     writes=0;failWrite=0;g_failed=false;g_patches=0;
-    assert(Install());assert(g_patches==4 && writes==4);Enable();
+    {
+        NativeMutation mutation(&ctx);
+        assert(mutation && Stage(mutation) && mutation.Commit());
+    }
+    assert(g_patches==4 && writes==4 && commits==1);
+    Enable();
     g_enabled=true;
     for(unsigned i=0;i<1000;++i) {
         assert(PresentationTargetProbe(g_relayPage+RelayCodeOffset,unit.data(),i,i+1)==0xBEEF);
