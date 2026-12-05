@@ -23,7 +23,7 @@
 #include "damage_cleanup_provider.hpp"
 #define RUFFNECKK_CAST_VERSION "1.0.2"
 #else
-#define RUFFNECKK_CAST_VERSION "1.1.12"
+#define RUFFNECKK_CAST_VERSION "1.2.0"
 #endif
 
 #include <Windows.h>

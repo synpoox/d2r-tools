@@ -47,6 +47,18 @@
         "Requires a mod with Cartographer maps and data. The 3.3 engine field was checked in disassembly; this fix was not tested live on 3.3."
       ]
     },
+    "cast-triggers": {
+      "version": "1.2.0",
+      "validation": [
+        "Windows x64 Release build and eight host tests passed on the implementation.",
+        "D2R 3.4.0 build 95032 with D2RLoader 1.4.0-beta reached the menu in PD2R Slot4. Cast Triggers 1.1.12 in-house implementation activated after DataTablesLoaded, preserved core-rules dispatcher ownership, and read block stat 379. The 1.2.0 release repeats those code paths with a new version."
+      ],
+      "limits": [
+        "Activation was observed on the pre-release implementation. Cast and block procs, Teleport presentation and TCP/IP still need live verification.",
+        "Native contracts are checked before activation. The optional critical-strike mapping needs a qualified native stat and mastery provider. Custom critical strike, crushing blow and open wounds require an unowned dispatcher.",
+        "The DLL is mod-scoped. Replace the original DLL at the same path when upgrading from RuffnecKk's release."
+      ]
+    },
     "dps-counter": {
       "version": "1.0.1",
       "validation": [
