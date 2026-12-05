@@ -12,6 +12,8 @@ A feature document that grows by one section per RE or game-check PR is split in
 
 ## Feature documents
 
+- [Cast Triggers](cast-triggers.md) covers native unit-stat dispatch, Core callback admission, and cast and block runtime checks.
+
 - [Left Click Auras](left-click-auras.md): aura timer, skill selection, move-only clicks and controller confirmation.
 
 - [Known RVAs reference](known-rvas-reference.md): an outside build 92777 address list, for names and notes only; not for fixed RVAs in code.
