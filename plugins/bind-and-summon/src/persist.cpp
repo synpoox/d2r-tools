@@ -672,12 +672,15 @@ void BringBack(void* game, void* player, int32_t x, int32_t y) noexcept {
 			}
 			ok = pet != nullptr;
 		} else if (how == bas::Restore::OwnDo && g_ownDoOn) {
-			// One cast can summon several (Raven): cast again only while fewer of this skill's pets are back than were kept
+			// One cast can summon several (Raven): cast again only while fewer pets of this pet type are back than were kept.
+			// Count kept pets by pet type, as PetsOfType does: skills that share one (Clay, Blood, Fire Golem) stack.
+			const int petType = static_cast<int8_t>(At8(rec, RecPetType));
 			int kept = 0;
 			for (int k = 0; k < n; ++k) {
-				kept += !pets[k].demon && pets[k].skill == pets[i].skill ? 1 : 0;
+				const uint8_t* other = pets[k].demon ? nullptr : g_engine.skillRecord(At8(game, GameDataFlag), pets[k].skill);
+				kept += other != nullptr && static_cast<int8_t>(At8(other, RecPetType)) == petType ? 1 : 0;
 			}
-			ok = PetsOfType(player, At8(game, GameDataFlag), static_cast<int8_t>(At8(rec, RecPetType))) >= kept || OwnDo(game, player, pets[i].skill, level, x, y);
+			ok = PetsOfType(player, At8(game, GameDataFlag), petType) >= kept || OwnDo(game, player, pets[i].skill, level, x, y);
 		}
 		++(ok ? summons : failed);
 	}
