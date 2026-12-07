@@ -1,0 +1,1 @@
+- Every stacked Clay, Blood and Fire Golem comes back in the next game, not only some.
