@@ -7,7 +7,7 @@ Tools and plugins for Diablo II: Resurrected, built on [D2RLoader](https://githu
 | Plugin | Version | Description |
 |---|---|---|
 | [better-xp-bar](plugins/better-xp-bar) | 1.0.1 | HUD panel with level, XP, session gain and XP per hour. |
-| [bind-and-summon](plugins/bind-and-summon) | 1.0.0 | Keeps your summons and bound demons between games; optional corpse-free skeletons. |
+| [bind-and-summon](plugins/bind-and-summon) | 1.0.1 | Keeps your summons and bound demons between games; optional corpse-free skeletons. |
 | [cartographer](plugins/cartographer) | 0.1.3 | Opens generated maps from map items in mods configured for Cartographer. |
 | [cast-triggers](plugins/cast-triggers) | 1.2.0 | Triggers item skills after eligible spells and configured combat outcomes. |
 | [dps-counter](plugins/dps-counter) | 1.0.1 | Damage per second you deal to monsters, just above the life globe. |
